@@ -142,6 +142,12 @@ const purchaseOrders = [
     no: 'PO2612090002', org: '仁昊伟业', date: '2026-12-09 07:40:12', supplierCode: 'GYS261128001',
     payType: '月结', currency: '人民币', creator: 'admin002', status: '待收货', expectDate: '2026-12-09',
     lines: [{ ln: 1, productCode: 'XH-254-T', qty: 1000, price: 0.15, arrivedQty: 0 }]
+  },
+  {
+    /* 大批量盘点演示专用：1000 件 / 200 箱，避免与 SH2026120902（XH-254-T）撞单 */
+    no: 'PO2612090008', org: '仁昊伟业', date: '2026-12-09 08:30:11', supplierCode: 'GYS261128001',
+    payType: '月结', currency: '人民币', creator: 'admin002', status: '待收货', expectDate: '2026-12-09',
+    lines: [{ ln: 1, productCode: 'GX16-4P', qty: 1000, price: 3.2, arrivedQty: 0 }]
   }
 ]
 
@@ -425,6 +431,11 @@ export function buildSeed() {
     exceptions,
     history,
     supplierPerf,
-    defectMix
+    defectMix,
+    /* 基础字典：单位在登记页做下拉，后续加单位只改这里 */
+    dicts: {
+      unit: ['个', '米', '卷', '千克', '套'],
+      pkgUnit: ['箱', '盒', '袋', '卷']
+    }
   }))
 }

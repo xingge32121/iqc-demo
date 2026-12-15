@@ -55,6 +55,11 @@ const packText = (l) => {
     ? gs.map(g => `${g.count}${l.pkgUnit || '箱'} ${g.qty}`).join(' / ')
     : `1${l.pkgUnit || '箱'} ${l.perPackage ?? l.qty}`
 }
+/* PAD 分段盘点结果：只读展示，不参与包装换算 */
+const segText = (l) => (l.countSegs || [])
+  .filter(s => (+s.to || 0) >= (+s.from || 0) && (+s.qty || 0) > 0)
+  .map(s => `${s.from}–${s.to}${l.pkgUnit || '箱'} ${s.qty}`)
+  .join(' / ')
 
 const sug = computed(() => (current.value
   ? d.suggestions(current.value.no).filter(r => r.line.exceptionStatus !== '待处理' && r.line.exceptionStatus !== '已退货')
@@ -279,14 +284,23 @@ const sourceDialog = ref(false)
             </el-table-column>
             <el-table-column label="送货单品名" min-width="230">
               <template #default="{ row }">
-                <div>{{ row.line.rawName }}</div>
-                <div class="tiny muted2">{{ row.line.spec || '无规格' }} · {{ row.line.qty }}{{ row.line.unit }}
-                  <span v-if="row.line.sentQty && row.line.sentQty !== row.line.qty" class="warn-txt">（送 {{ row.line.sentQty }}）</span>
-                </div>
-                <div v-if="row.line.lot" class="tiny muted2 mono">LOT {{ row.line.lot }}</div>
-                <div class="tiny muted2">
-                  包装 {{ row.line.pkgCount || 1 }}{{ row.line.pkgUnit || '箱' }}
-                  · {{ packText(row.line) }}
+                <div style="display:flex;gap:8px;align-items:flex-start">
+                  <div style="flex:1;min-width:0">
+                    <div>{{ row.line.rawName }}</div>
+                    <div class="tiny muted2">{{ row.line.spec || '无规格' }} · {{ row.line.qty }}{{ row.line.unit }}
+                      <span v-if="row.line.sentQty && row.line.sentQty !== row.line.qty" class="warn-txt">（送 {{ row.line.sentQty }}）</span>
+                    </div>
+                    <div v-if="row.line.lot" class="tiny muted2 mono">LOT {{ row.line.lot }}</div>
+                    <div class="tiny muted2">
+                      包装 {{ row.line.pkgCount || 1 }}{{ row.line.pkgUnit || '箱' }}
+                      · {{ packText(row.line) }}
+                    </div>
+                    <div v-if="segText(row.line)" class="tiny muted2">分段 {{ segText(row.line) }}</div>
+                  </div>
+                  <div v-if="(row.line.photos || []).length" style="flex:0 0 auto;display:flex;flex-direction:column;align-items:center;gap:2px">
+                    <img :src="row.line.photos[0]" alt="现场照片" style="width:44px;height:44px;object-fit:cover;border-radius:6px;border:1px solid var(--line)" />
+                    <span class="tiny muted2">{{ row.line.photos.length }} 张</span>
+                  </div>
                 </div>
               </template>
             </el-table-column>

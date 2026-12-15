@@ -4,11 +4,11 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useDemo, RECEIVERS } from '../../store/demo.js'
 import DeliveryNote from '../../components/DeliveryNote.vue'
-import PadFrame from '../../components/PadFrame.vue'
+import PhoneShell from '../../components/mobile/PhoneShell.vue'
 
 const d = useDemo()
 const router = useRouter()
-const padMode = ref('pc')
+const padMode = ref(window.innerWidth < 640 ? 'pad' : 'pc')
 
 const form = reactive({
   /* 仓库只照抄纸单：往来单位名称手填，不认主数据；来源类型默认供应商送货 */
@@ -27,40 +27,102 @@ const form = reactive({
   buyerOrg: '仁昊伟业',
   addr: '东莞市长安镇长安街88号',
   lines: [
-    { rawName: '', spec: '', desc: '', brand: '', sentQty: 0, qty: 0, unit: '个', price: 0, taxRate: 13, packing: '纸箱', pkgUnit: '箱', pkgCount: 1, perPackage: 0, packingStatus: '正常', abnormal: '无', abnormalDesc: '', pkgGroups: [] }
+    { rawName: '', spec: '', desc: '', brand: '', sentQty: 0, qty: 0, unit: '个', price: 0, taxRate: 13, packing: '纸箱', pkgUnit: '箱', pkgCount: 1, perPackage: 0, packingStatus: '正常', abnormal: '无', abnormalDesc: '', pkgGroups: [], countSegs: [], counted: false, photos: [] }
   ]
 })
 
 /* 提交时才亮红，平时卡片保持干净 */
 const showErr = ref(false)
 
-/* 明细详情弹窗：列表只显示摘要，弹窗里改，点「完成」才写回 */
-const lineDialog = ref(false)
-const lineIndex = ref(0)
-const lineDraft = ref(null)
-function openLine (i) {
-  lineIndex.value = i
-  lineDraft.value = JSON.parse(JSON.stringify(form.lines[i]))
-  lineDialog.value = true
+/* ---- 现场两屏：送货单(doc) / 商品盘点(count) ---- */
+const padScreen = ref('doc')
+const countIndex = ref(-1)
+const docSheet = ref(false)
+const segErr = ref('')
+const activeLine = computed(() => form.lines[countIndex.value] || null)
+const countedRows = computed(() => form.lines.filter(l => l.counted).length)
+const countedQty = computed(() => form.lines.reduce((n, l) => n + (l.counted ? (+l.qty || 0) : 0), 0))
+const totalSent = computed(() => form.lines.reduce((n, l) => n + (+l.sentQty || 0), 0))
+const docSummary = computed(() => [form.warehouse, form.receiver, (form.storeTag || '').trim() || autoTag.value].filter(Boolean).join(' · '))
+const liveDiff = computed(() => (activeLine.value ? segQty(activeLine.value) - (+activeLine.value.sentQty || 0) : 0))
+const receiveDate = computed({
+  get: () => (form.receiveAt || '').slice(0, 10),
+  set: v => { form.receiveAt = `${v || d.meta.date} ${(form.receiveAt || '').slice(11, 16) || '00:00'}` }
+})
+const receiveTime = computed({
+  get: () => (form.receiveAt || '').slice(11, 16),
+  set: v => { form.receiveAt = `${(form.receiveAt || d.meta.now).slice(0, 10)} ${v || '00:00'}` }
+})
+function openCount (i) {
+  countIndex.value = i
+  segErr.value = ''
+  padScreen.value = 'count'
+  const l = form.lines[i]
+  /* 进盘点页默认带一段，省掉「先加一段」这一步；已盘的不再补 */
+  if (l && !l.counted && !(l.countSegs || []).length) addSeg(l)
 }
-function saveLine () {
-  if (lineDraft.value) {
-    if (!(lineDraft.value.rawName || '').trim()) {
-      ElMessage.warning('品名必填')
-      return
-    }
-    /* 有分箱明细时，件数和实收数量以分组合计为准 */
-    applyGroups(lineDraft.value)
-    Object.assign(form.lines[lineIndex.value], lineDraft.value)
-  }
-  lineDialog.value = false
-}
+function backToDoc () { padScreen.value = 'doc' }
+watch(padMode, () => { padScreen.value = 'doc'; countIndex.value = -1; docSheet.value = false })
+watch(() => form.lines.length, n => {
+  if (countIndex.value >= n) countIndex.value = n - 1
+  if (countIndex.value < 0) padScreen.value = 'doc'
+})
 
-/* 分箱明细一变，实收件数和实收数量立即跟着算，不用等「完成」 */
-watch(
-  () => (lineDraft.value && lineDraft.value.pkgGroups ? JSON.stringify(lineDraft.value.pkgGroups) : ''),
-  () => { if (lineDraft.value) applyGroups(lineDraft.value) }
-)
+/* ---- 商品拍照：可拍多张（实物 / 外箱 / 破损点），真机走相机，演示可用示例图 ---- */
+const photoRef = ref(null)
+const PHOTO_MAX = 6
+function addPhoto (l, url) {
+  if (!l) return
+  if (!Array.isArray(l.photos)) l.photos = []
+  if (l.photos.length >= PHOTO_MAX) return ElMessage.warning(`每行最多 ${PHOTO_MAX} 张照片`)
+  l.photos.push(url)
+}
+function delPhoto (l, i) {
+  l.photos.splice(i, 1)
+}
+function samplePhoto () {
+  const l = activeLine.value
+  if (!l) return
+  const c = document.createElement('canvas')
+  c.width = 480
+  c.height = 320
+  const g = c.getContext('2d')
+  const grd = g.createLinearGradient(0, 0, 480, 320)
+  grd.addColorStop(0, '#e9f6f4')
+  grd.addColorStop(1, '#cfe7e3')
+  g.fillStyle = grd
+  g.fillRect(0, 0, 480, 320)
+  g.strokeStyle = '#9fc4c0'
+  g.lineWidth = 3
+  g.strokeRect(16, 16, 448, 288)
+  g.textAlign = 'center'
+  g.fillStyle = '#0f766e'
+  g.font = 'bold 24px "Microsoft YaHei", sans-serif'
+  g.fillText(l.rawName || '商品', 240, 150)
+  g.fillStyle = '#5b7a77'
+  g.font = '15px "Microsoft YaHei", sans-serif'
+  g.fillText('现场照片 · 示例', 240, 184)
+  addPhoto(l, c.toDataURL('image/jpeg', 0.7))
+}
+function pickPhoto (e) {
+  const f = (e.target.files || [])[0]
+  e.target.value = ''
+  if (!f || !activeLine.value) return
+  const target = activeLine.value
+  const url = URL.createObjectURL(f)
+  const img = new Image()
+  img.onload = () => {
+    const s = Math.min(1, 720 / Math.max(img.width, img.height))
+    const c = document.createElement('canvas')
+    c.width = Math.round(img.width * s)
+    c.height = Math.round(img.height * s)
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height)
+    addPhoto(target, c.toDataURL('image/jpeg', 0.75))
+    URL.revokeObjectURL(url)
+  }
+  img.onerror = () => URL.revokeObjectURL(url)
+  img.src = url
+}
 
 /* 收起时提示这一行还填了哪些次要字段 */
 function extraHint (l) {
@@ -68,18 +130,22 @@ function extraHint (l) {
   if (l.sentQty && l.sentQty !== l.qty) s.push('送 ' + l.sentQty + (l.abnormal === '无' ? ' → 缺数' : ''))
   if (l.packing && l.packing !== '纸箱') s.push(l.packing)
   if ((l.pkgCount || 1) > 1 || (l.pkgUnit && l.pkgUnit !== '箱')) s.push((l.pkgCount || 1) + (l.pkgUnit || '箱'))
+  if ((l.counted && (l.countSegs || []).length)) s.push('分段 ' + l.countSegs.length + ' 段')
+  if ((l.photos || []).length) s.push('照片 ' + l.photos.length + ' 张')
   if (l.packingStatus && l.packingStatus !== '正常') s.push('外包装' + l.packingStatus)
   if (l.abnormal && l.abnormal !== '无') s.push('异常' + l.abnormal)
   return s.join(' · ')
 }
 
-/* 实收 ≠ 送货时自动预选「缺数」，用户可以改成别的 */
+/* 实收少于送货时自动预选「缺数」；多收不算缺数（可能分批送货），恢复后自动清回「无」 */
 watch(
   () => form.lines.map(l => `${l.sentQty}/${l.qty}`).join('|'),
   () => {
     form.lines.forEach(l => {
-      if ((!l.abnormal || l.abnormal === '无') && +l.sentQty && +l.sentQty !== +l.qty) l.abnormal = '缺数'
-      else if (l.abnormal === '缺数' && +l.sentQty === +l.qty) l.abnormal = '无'
+      const sent = +l.sentQty || 0
+      const got = +l.qty || 0
+      if ((!l.abnormal || l.abnormal === '无') && sent && got && got < sent) l.abnormal = '缺数'
+      else if (l.abnormal === '缺数' && (!sent || got >= sent)) l.abnormal = '无'
     })
   }
 )
@@ -102,7 +168,9 @@ watch(() => (form.receiveAt || '').slice(0, 10), () => {
   form.lines.forEach(assignLot)
 })
 
-const UNITS = ['个', '米', '卷', '千克', '套']
+/* 单位走字典（seed.dicts），PC 和 PAD 共用同一份下拉 */
+const UNITS = computed(() => (d.dicts && d.dicts.unit) || ['个', '米', '卷', '千克', '套'])
+const PKG_UNITS = computed(() => (d.dicts && d.dicts.pkgUnit) || ['箱', '盒', '袋', '卷'])
 const SOURCE_TYPES = ['供应商送货', '客户退货', '其他物料', '待确认']
 const isSupplier = computed(() => form.sourceType === '供应商送货')
 /* 往来单位 / 对方单号的标签随来源类型变 */
@@ -110,7 +178,6 @@ const partyLabel = computed(() => ({
   供应商送货: '供应商', 客户退货: '客户名称', 其他物料: '来料单位', 待确认: '往来单位'
 }[form.sourceType] || '供应商'))
 const docLabel = '送货单号'
-const PKG_UNITS = ['箱', '盒', '袋', '卷']
 const PKG_UNIT_OF = { 纸箱: '箱', 纸盒: '盒', PE袋: '袋', 编带卷盘: '卷', 吸塑盒: '盒' }
 /* 换包装方式时给一个默认包装单位，用户仍可手动改 */
 function onPacking (l) {
@@ -136,16 +203,87 @@ function applyGroups (l) {
 }
 function addGroup (l) {
   if (!l.pkgGroups) l.pkgGroups = []
+  dropSegs(l)
   l.pkgGroups.push({ count: 1, qty: perPackageOf(l) || 0 })
 }
-/* 直接改实收数量 / 件数时清空分箱明细，避免两边对不上 */
+/* 直接改实收数量 / 件数时清空分箱明细和分段，避免两边对不上 */
 function clearGroups (l) {
+  dropSegs(l)
   if (l.pkgGroups && l.pkgGroups.length) l.pkgGroups = []
 }
 const SITES = ['东莞仓', '武汉仓']
 const PACK_STATUS = ['正常', '破损', '受潮', '污染', '挤压', '其他']
 const PACKINGS = ['纸箱', '纸盒', 'PE袋', '编带卷盘', '吸塑盒']
 const ABNORMALS = ['无', '缺数', '破损', '受潮', '污染', '挤压', '其他']
+
+/* ---- 盘点分段：箱号区间 + 该段件数（大批量按段点，例如 1–100箱 500、101–200箱 400） ---- */
+const segsOf = (l) => (l.countSegs || [])
+const segBoxes = (l) => segsOf(l).reduce((n, s) => n + Math.max(0, (+s.to || 0) - (+s.from || 0) + 1), 0)
+const segQty = (l) => segsOf(l).reduce((n, s) => n + (+s.qty || 0), 0)
+const hasSegs = (l) => segsOf(l).some(s => (+s.to || 0) >= (+s.from || 0) && (+s.qty || 0) > 0)
+const diffOf = (l) => (+l.qty || 0) - (+l.sentQty || 0)
+function lineStatus (l) {
+  if (!l.counted) return { cls: 'none', text: '未盘' }
+  const diff = diffOf(l)
+  if (!diff) return { cls: 'ok', text: '已盘 ' + (+l.qty || 0) }
+  return { cls: diff < 0 ? 'short' : 'over', text: '差异 ' + (diff > 0 ? '+' : '') + diff }
+}
+/* 新段：起箱号接着上一段，默认 100 箱一段；件数先按「箱数 × 每箱装数」预填，现场再改 */
+function addSeg (l) {
+  if (!l.countSegs) l.countSegs = []
+  const last = l.countSegs[l.countSegs.length - 1]
+  const from = last ? Math.max(1, (+last.to || 0) + 1) : 1
+  const to = from + 99
+  const per = +l.perPackage || 0
+  l.countSegs.push({ from, to, qty: per ? (to - from + 1) * per : 0 })
+}
+function removeSeg (l, i) { l.countSegs.splice(i, 1) }
+function dropSegs (l) { l.countSegs = []; l.counted = false }
+/* 清空分段后回到「按单收」：数量先按送货数，状态回到未盘 */
+function clearCount (l) { dropSegs(l); l.qty = +l.sentQty || 0 }
+/* 一键按送货数全部接收：不点箱，数量直接等于送货数 */
+function acceptAll (l) {
+  const boxes = +l.pkgCount || 0
+  l.countSegs = boxes > 1 ? [{ from: 1, to: boxes, qty: +l.sentQty || 0 }] : []
+  l.qty = +l.sentQty || 0
+  l.counted = true
+  segErr.value = ''
+  ElMessage.success('已按送货数全部接收')
+  backToDoc()
+}
+/* 保存盘点：过滤无效段、按起箱号排序、拦重叠；有段时件数/每箱装数反算，无段时按送货数收 */
+function saveCount () {
+  const l = activeLine.value
+  if (!l) return
+  const raw = segsOf(l)
+  if (raw.some(s => (+s.qty || 0) > 0 && (+s.to || 0) < (+s.from || 0))) {
+    segErr.value = '止箱号不能小于起箱号'
+    return
+  }
+  const segs = raw
+    .filter(s => (+s.to || 0) >= (+s.from || 0) && (+s.qty || 0) > 0)
+    .map(s => ({ from: Math.max(1, +s.from || 1), to: Math.max(1, +s.to || 1), qty: Math.max(0, +s.qty || 0) }))
+    .sort((a, b) => a.from - b.from)
+  for (let i = 1; i < segs.length; i++) {
+    if (segs[i].from <= segs[i - 1].to) {
+      segErr.value = `第 ${i + 1} 段与上一段箱号重叠`
+      return
+    }
+  }
+  segErr.value = ''
+  if (segs.length) {
+    l.countSegs = segs
+    l.counted = true
+    l.qty = segQty(l)
+    l.pkgCount = segBoxes(l)
+  } else {
+    l.countSegs = []
+    l.counted = false
+    l.qty = +l.sentQty || 0
+  }
+  backToDoc()
+}
+function onSent (l) { if (!l.counted) l.qty = +l.sentQty || 0 }
 
 /* 异常行数：有异常说明的行会进异常区，生成收货异常单 */
 const abnormalCount = computed(() => form.lines.filter(l => l.abnormal && l.abnormal !== '无').length)
@@ -204,7 +342,7 @@ const preview = computed(() => ({
 }))
 
 function addLine () {
-  const l = { rawName: '', spec: '', desc: '', brand: '', sentQty: 0, qty: 0, unit: '个', price: 0, taxRate: 13, packing: '纸箱', pkgUnit: '箱', pkgCount: 1, perPackage: 0, packingStatus: '正常', abnormal: '无', abnormalDesc: '', pkgGroups: [] }
+  const l = { rawName: '', spec: '', desc: '', brand: '', sentQty: 0, qty: 0, unit: '个', price: 0, taxRate: 13, packing: '纸箱', pkgUnit: '箱', pkgCount: 1, perPackage: 0, packingStatus: '正常', abnormal: '无', abnormalDesc: '', pkgGroups: [], countSegs: [], counted: false, photos: [] }
   assignLot(l)
   form.lines.push(l)
 }
@@ -232,6 +370,8 @@ const SUPPLIER_NAMES = {
   'RHT-634-3538-T-3PE': 'M12公头 焊接直式',
   'RHT-634-3539-L-4PE': 'M12母头组装插头 焊接 屏蔽'
 }
+/* 演示：纸单上能读到的每箱装数，识别后直接换算箱数，盘点时可按箱分段 */
+const BOX_SPEC = { 'RHT-634-3325-03': 5, 'RHT-634-3538-T-3PE': 6, 'RHT-634-3539-L-4PE': 4, 'XH-254-T': 5, 'GX16-4P': 5 }
 
 /* 识别出来的就是「第一家供应商的第一张采购订单」的未到货明细 */
 function parseDeliveryPhoto () {
@@ -249,6 +389,7 @@ function parseDeliveryPhoto () {
       const p = d.productsByCode[l.productCode] || {}
       const alias = d.aliases.find(a => a.supplierCode === sup.code && a.productCode === l.productCode)
       const q = l.qty - (l.arrivedQty || 0)
+      const per = BOX_SPEC[l.productCode] || 0
       return {
         rawName: SUPPLIER_NAMES[l.productCode] || (alias && alias.rawName) || p.name || l.productCode,
         spec: l.productCode,
@@ -261,12 +402,15 @@ function parseDeliveryPhoto () {
         taxRate: 13,
         packing: '纸箱',
         pkgUnit: '箱',
-        pkgCount: 1,
-        perPackage: q,
+        pkgCount: per ? Math.max(1, Math.ceil(q / per)) : 1,
+        perPackage: per || q,
         packingStatus: '正常',
         abnormal: '无',
         abnormalDesc: '',
-        pkgGroups: []
+        pkgGroups: [],
+        countSegs: [],
+        counted: false,
+        photos: []
       }
     })
   return new Promise(resolve => {
@@ -293,9 +437,49 @@ async function shootAndParse () {
   form.photos.note = d.meta.now
   form.lines = data.lines.map(l => ({ ...l }))
   form.lines.forEach(assignLot)
+  padScreen.value = 'doc'
+  countIndex.value = -1
   const total = data.lines.reduce((n, l) => n + l.qty, 0)
   parsing.value = false
-  ElMessage.success(`已识别：${data.lines.length} 行 / ${total} 件，请核对后提交`)
+  ElMessage.success(`已识别：${data.lines.length} 行 / ${total} 件，请逐行盘点`)
+}
+
+/* 演示：大批量到货（1000 件 / 200 箱），走专用采购单 PO2612090008，避免和已有到货撞单 */
+function loadBulkDemo () {
+  const p = d.productsByCode['GX16-4P'] || {}
+  const po = d.purchaseOrders.find(x => x.no === 'PO2612090008')
+  const price = po && po.lines[0] ? po.lines[0].price : 0
+  form.sourceType = '供应商送货'
+  form.sourceName = 'Elecbee'
+  form.sourceDocNo = 'EB-2026120921'
+  form.receiveAt = d.meta.now
+  form.photos.note = d.meta.now
+  form.lines = [{
+    rawName: p.name || 'GX16-4P 圆形航空插头',
+    spec: 'GX16-4P',
+    desc: '',
+    brand: p.brand || 'Elecbee',
+    sentQty: 1000,
+    qty: 1000,
+    unit: p.unit || '个',
+    price,
+    taxRate: 13,
+    packing: '纸箱',
+    pkgUnit: '箱',
+    pkgCount: 200,
+    perPackage: 5,
+    packingStatus: '正常',
+    abnormal: '无',
+    abnormalDesc: '',
+    pkgGroups: [],
+    countSegs: [],
+    counted: false,
+    photos: []
+  }]
+  form.lines.forEach(assignLot)
+  padScreen.value = 'doc'
+  countIndex.value = -1
+  ElMessage.success('已载入大批量示例：1000 件 / 200 箱')
 }
 
 function submit () {
@@ -303,11 +487,11 @@ function submit () {
   showErr.value = true
   if (isSupplier.value && !(form.sourceName || '').trim()) return ElMessage.warning('请填写送货单上的供应商名称')
   const bad = form.lines.findIndex(l => !l.rawName || !l.qty)
-  if (bad >= 0) return ElMessage.warning(`第 ${bad + 1} 行：品名和实收数量必填`)
+  if (bad >= 0) return ElMessage.warning(`第 ${bad + 1} 行：品名和数量必填`)
   const badAbn = form.lines.findIndex(l => l.abnormal === '其他' && !(l.abnormalDesc || '').trim())
   if (badAbn >= 0) return ElMessage.warning(`第 ${badAbn + 1} 行：异常说明选了「其他」，请填写异常描述`)
-  /* 送货数量没填就按实收数量算（纸单上通常一致） */
-  const lines = form.lines.map(l => ({ ...l, sentQty: l.sentQty || l.qty }))
+  /* 送货数量没填就按实收数量算（纸单上通常一致）；没保存的分段只是草稿，不入库 */
+  const lines = form.lines.map(l => ({ ...l, sentQty: l.sentQty || l.qty, countSegs: l.counted ? (l.countSegs || []) : [] }))
   submitting.value = true
   const { delivery } = d.registerArrival({ ...form, lines })
   showErr.value = false
@@ -327,8 +511,10 @@ function resetForm () {
   submitting.value = false
   showErr.value = false
   form.lines = [
-    { rawName: '', spec: '', desc: '', brand: '', sentQty: 0, qty: 0, unit: '个', price: 0, taxRate: 13, packing: '纸箱', pkgUnit: '箱', pkgCount: 1, perPackage: 0, packingStatus: '正常', abnormal: '无', abnormalDesc: '', pkgGroups: [] }
+    { rawName: '', spec: '', desc: '', brand: '', sentQty: 0, qty: 0, unit: '个', price: 0, taxRate: 13, packing: '纸箱', pkgUnit: '箱', pkgCount: 1, perPackage: 0, packingStatus: '正常', abnormal: '无', abnormalDesc: '', pkgGroups: [], countSegs: [], counted: false, photos: [] }
   ]
+  padScreen.value = 'doc'
+  countIndex.value = -1
   initLotSeq()
   form.lines.forEach(assignLot)
 }
@@ -485,6 +671,12 @@ function perPackageOf (l) {
                   <el-icon><Delete /></el-icon>
                 </el-button>
               </div>
+              <div v-if="l.counted && (l.countSegs || []).length" class="pc-segs">
+                <span>分段 {{ l.countSegs.length }} 段 · {{ segBoxes(l) }}{{ pkgUnitOf(l) }} / {{ segQty(l) }}{{ l.unit || '个' }}</span>
+                <span class="pc-segs-l">{{ l.countSegs.map(s => `${s.from}–${s.to}${pkgUnitOf(l)} ${s.qty}`).join(' / ') }}</span>
+                <span style="flex:1" />
+                <button class="pl-link" @click.prevent="clearGroups(l)">清除分段</button>
+              </div>
               <div v-if="groupOpen[l.lot]" class="pc-groups">
                 <div class="pc-groups-head">
                   <span class="pl-lb" style="margin:0">分箱明细</span>
@@ -529,160 +721,270 @@ function perPackageOf (l) {
       </div>
   </div>
 
-  <!-- PAD 现场 -->
-  <div v-else style="display:grid;grid-template-columns:390px minmax(0,1fr);gap:20px;align-items:start;justify-items:center">
-    <PadFrame>
-      <template #right><span class="tiny" style="opacity:.85">仓库员</span></template>
-      <div class="card" style="background:#fff;border-radius:8px;padding:12px;margin-bottom:10px">
-        <el-button
-          type="primary" plain
-          style="width:100%;margin-bottom:8px"
-          :loading="parsing"
-          @click="shootAndParse"
-        >
-          <el-icon v-if="!parsing"><Camera /></el-icon>
-          {{ parsing ? '识别中…' : form.photos.note ? '重拍并重新识别' : '拍照留痕 · 自动带出信息' }}
-        </el-button>
-
-        <div class="row-flex" style="gap:6px;margin-bottom:8px">
-          <div style="flex:1;min-width:0">
-            <div class="tiny muted2" style="margin-bottom:4px">送货单日期</div>
-            <el-date-picker v-model="form.noteDate" type="date" size="small" value-format="YYYY-MM-DD" style="width:100%" />
-          </div>
-          <div style="flex:1.2;min-width:0">
-            <div class="tiny muted2" style="margin-bottom:4px">收货时间</div>
-            <el-date-picker
-              v-model="form.receiveAt" type="datetime" size="small"
-              format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DD HH:mm" style="width:100%"
-            />
-          </div>
-        </div>
-
-        <div class="row-flex" style="gap:6px;margin-bottom:8px">
-          <div style="flex:1;min-width:0">
-            <div class="tiny muted2" style="margin-bottom:4px">收货仓库</div>
-            <el-select v-model="form.warehouse" size="small" style="width:100%">
-              <el-option v-for="w in SITES" :key="w" :label="w" :value="w" />
-            </el-select>
-          </div>
-          <div style="flex:1.2;min-width:0">
-            <div class="tiny muted2" style="margin-bottom:4px">外包装情况</div>
-            <el-select v-model="form.packingStatus" size="small" style="width:100%">
-              <el-option v-for="p in PACK_STATUS" :key="p" :label="p" :value="p" />
-            </el-select>
-          </div>
-        </div>
-
-        <div style="margin-bottom:8px">
-          <div class="tiny muted2" style="margin-bottom:4px">来源类型</div>
-          <el-select v-model="form.sourceType" size="small" style="width:100%">
-            <el-option v-for="t in SOURCE_TYPES" :key="t" :label="t" :value="t" />
-          </el-select>
-        </div>
-
-        <div class="row-flex" style="gap:6px;margin-bottom:8px;align-items:flex-start">
-          <div style="flex:1;min-width:0">
-            <div class="row-flex pl-label-row">
-              <span class="pl-lbl" style="margin-bottom:0">存放标识</span>
-              <span style="flex:1" />
-              <button class="pl-link" @click.prevent="form.storeTag = ''">↻ 自动编号</button>
+  <!-- PAD 现场：屏A 送货单 / 屏B 商品盘点 -->
+  <div v-else class="arrival-stage">
+    <PhoneShell label="现场作业 · 收货">
+      <div class="m-page">
+        <!-- 屏 A：送货单 -->
+        <template v-if="padScreen === 'doc'">
+          <div class="m-nav">
+            <div class="m-nav-t left">
+              <b>送货单登记</b>
+              <span>{{ preview.no }}</span>
             </div>
-            <el-input v-model="form.storeTag" size="small" :placeholder="autoTag + '（自动）'">
-              <template #prefix><span class="pl-prefix">待检区</span></template>
-            </el-input>
-          </div>
-          <div style="flex:1;min-width:0">
-            <div class="pl-lbl">收料员</div>
-            <el-select v-model="form.receiver" size="small" style="width:100%">
-              <el-option v-for="r in receiverOptions" :key="r" :label="r" :value="r" />
-            </el-select>
-          </div>
-        </div>
-        <div v-if="abnormalCount" class="tiny warn-txt" style="margin:-4px 0 8px;padding-left:0">
-          异常 {{ abnormalCount }} 行 → 异常区，提交后生成收货异常单
-        </div>
-
-        <div class="tiny muted2" style="margin-bottom:4px">{{ partyLabel }}（照抄纸单）</div>
-        <el-autocomplete
-          v-if="isSupplier"
-          v-model="form.sourceName"
-          :fetch-suggestions="querySupplier"
-          size="small"
-          placeholder="输入关键词检索，或直接手填"
-          style="width:100%;margin-bottom:8px"
-        />
-        <el-input
-          v-else
-          v-model="form.sourceName"
-          size="small"
-          :placeholder="'纸单上的' + partyLabel"
-          style="width:100%;margin-bottom:8px"
-        />
-
-        <div class="row-flex" style="gap:6px;margin-bottom:8px">
-          <div style="flex:1;min-width:0">
-            <div class="tiny muted2" style="margin-bottom:4px">收货单号（自动生成）</div>
-            <el-input :model-value="preview.no" size="small" disabled />
-          </div>
-          <div style="flex:1;min-width:0">
-            <div class="tiny muted2" style="margin-bottom:4px">{{ docLabel }}（选填）</div>
-            <el-input v-model="form.sourceDocNo" size="small" placeholder="纸质单编号" />
-          </div>
-        </div>
-
-        <div class="tiny muted2" style="margin-bottom:4px">送货明细 {{ form.lines.length }} 行</div>
-        <div
-          v-for="(l, i) in form.lines" :key="i"
-          class="pad-line"
-          :class="{ bad: showErr && !l.rawName }"
-        >
-          <div class="pl-head">
-            <span class="pl-no">{{ i + 1 }}</span>
-            <el-input v-model="l.rawName" size="small" placeholder="品名照抄送货单" class="pl-name" />
-            <el-button link type="danger" size="small" class="pl-del" @click="delLine(i)">
-              <el-icon><Delete /></el-icon>
-            </el-button>
-          </div>
-          <div v-if="showErr && !l.rawName" class="pl-hint">品名必填</div>
-
-          <div class="pl-main">
-            <label class="pl-f pl-f-qty">
-              <span class="pl-lb">实收</span>
-              <el-input-number v-model="l.qty" size="small" :min="0" :controls="false" class="pl-num" @change="clearGroups(l)" />
-            </label>
-            <label class="pl-f pl-f-unit">
-              <span class="pl-lb">单位</span>
-              <el-select v-model="l.unit" size="small">
-                <el-option v-for="u in UNITS" :key="u" :label="u" :value="u" />
-              </el-select>
-            </label>
-            <button class="pl-more" @click.prevent="openLine(i)">详情 ›</button>
+            <span class="m-prog2">已盘 {{ countedRows }}/{{ form.lines.length }}</span>
           </div>
 
-          <div v-if="extraHint(l)" class="pl-summary">{{ extraHint(l) }}</div>
-        </div>
-        <el-button size="small" style="width:100%;margin-left:0;margin-bottom:8px" @click="addLine">
-          <el-icon><Plus /></el-icon> 加一行
-        </el-button>
-        <el-button type="primary" style="width:100%;margin-left:0;margin-top:6px" :disabled="!d.can('arrival.create')" @click="submit">
-          提交到货登记
-        </el-button>
-        <div class="tiny muted2" style="text-align:center;margin-top:6px">
-          {{ isSupplier ? '提交后进入待匹配池，由采购匹配供应商/料号，检验合格后放行入库'
-            : form.sourceType === '待确认' ? '提交后等待采购确认来源，不进入匹配'
-            : '提交后仅登记，无需匹配（由采购确认处理）' }}
-        </div>
+          <div class="m-scroll">
+            <div class="m-shotcard" :class="{ done: !!form.photos.note }">
+              <button class="m-shot-main" :disabled="parsing" @click="shootAndParse">
+                <span class="m-shot-ico">{{ parsing ? '…' : form.photos.note ? '✓' : '📷' }}</span>
+                <span class="m-shot-t">{{ parsing ? '识别中…' : form.photos.note ? '已识别送货单' : '拍照识别送货单' }}</span>
+                <span class="m-shot-s">{{ form.photos.note ? (form.sourceDocNo || preview.no) : '自动带出供应商 / 单号 / 品名数量' }}</span>
+                <span v-if="form.photos.note && !parsing" class="m-shot-act">重拍</span>
+              </button>
+              <button class="m-demo-link" :disabled="parsing" @click="loadBulkDemo">演示：大批量到货（1000 件 / 200 箱）</button>
+            </div>
+
+            <button class="m-docrow" @click="docSheet = true">
+              <span class="m-docrow-i">单</span>
+              <span class="m-docrow-b">
+                <b>{{ form.sourceName || '未填供应商' }}</b>
+                <small>{{ docSummary }}</small>
+              </span>
+              <span class="m-docrow-more">展开 ›</span>
+            </button>
+            <div v-if="showErr && isSupplier && !(form.sourceName || '').trim()" class="m-alert">请先填写送货单上的供应商名称</div>
+
+            <div class="m-sec-t"><b>送货商品</b><span>{{ form.lines.length }} 行</span></div>
+            <div v-for="(l, i) in form.lines" :key="i" class="m-item">
+              <div class="m-item-h">
+                <span class="m-no">{{ i + 1 }}</span>
+                <b>商品 {{ i + 1 }}</b>
+                <span class="m-chip" :class="lineStatus(l).cls">{{ lineStatus(l).text }}</span>
+                <button class="m-x" @click="delLine(i)">✕</button>
+              </div>
+              <label class="m-field">
+                <span>品名（照抄送货单）</span>
+                <input v-model="l.rawName" class="m-in" :class="{ bad: showErr && !l.rawName }" placeholder="供应商写的商品名称" />
+              </label>
+              <div class="m-row">
+                <label class="m-field">
+                  <span>料号</span>
+                  <input v-model="l.spec" class="m-in" placeholder="纸单上的料号（选填）" />
+                </label>
+                <label class="m-field w-sent">
+                  <span>送货数</span>
+                  <div class="m-qty">
+                    <input v-model.number="l.sentQty" type="number" inputmode="numeric" min="0" class="m-in" @change="onSent(l)" />
+                    <select v-model="l.unit" class="m-unit">
+                      <option v-for="u in UNITS" :key="u" :value="u">{{ u }}</option>
+                      <option v-if="l.unit && !UNITS.includes(l.unit)" :value="l.unit">{{ l.unit }}</option>
+                    </select>
+                  </div>
+                </label>
+              </div>
+              <button class="m-countbtn" :class="{ done: l.counted }" @click="openCount(i)">
+                <span>{{ l.counted ? '已盘 ' + l.qty + ' ' + (l.unit || '个') : '未盘 · 按单收 ' + (+l.sentQty || 0) + ' ' + (l.unit || '个') }}</span>
+                <b>{{ l.counted ? '继续盘点 ›' : '去盘点 ›' }}</b>
+              </button>
+            </div>
+            <div v-if="showErr && form.lines.some(l => !l.rawName)" class="m-alert">每行都要填品名</div>
+
+            <button class="m-addline" @click="addLine">＋ 加一行商品</button>
+            <div v-if="!d.can('arrival.create')" class="m-alert">当前角色无登记权限 —— 切到「仓库员」再试</div>
+            <div class="m-tip">未盘的行按送货数收；少收会自动标「缺数」并生成收货异常。</div>
+          </div>
+
+          <div class="m-foot2">
+            <span class="m-foot-info">送 {{ totalSent }} · 已盘 {{ countedQty }} · {{ form.lines.length }} 行</span>
+            <button class="m-btn primary" :disabled="!d.can('arrival.create') || submitting" @click="submit">
+              {{ submitting ? '提交中…' : '提交到货' }}
+            </button>
+          </div>
+
+          <!-- 单据信息：折叠摘要点开是底部抽屉，不占手机首屏 -->
+          <div v-if="docSheet" class="m-mask" @click.self="docSheet = false">
+            <div class="m-sheet">
+              <div class="m-sheet-h">
+                <b>单据信息</b>
+                <button class="m-sheet-x" @click="docSheet = false">✕</button>
+              </div>
+              <div class="m-sheet-b">
+                <div class="m-field">
+                  <span>来源类型</span>
+                  <div class="m-opts">
+                    <button v-for="t in SOURCE_TYPES" :key="t" :class="{ on: form.sourceType === t }" @click="form.sourceType = t">{{ t }}</button>
+                  </div>
+                </div>
+                <label class="m-field">
+                  <span>{{ partyLabel }}</span>
+                  <input v-model="form.sourceName" class="m-in" list="arrival-suppliers" :placeholder="'照抄纸单上的' + partyLabel" />
+                  <datalist id="arrival-suppliers">
+                    <option v-for="s in d.suppliers" :key="s.code" :value="s.name" />
+                  </datalist>
+                </label>
+                <label class="m-field">
+                  <span>{{ docLabel }}（选填）</span>
+                  <input v-model="form.sourceDocNo" class="m-in" placeholder="纸质单编号" />
+                </label>
+                <div class="m-row">
+                  <label class="m-field">
+                    <span>送货单日期</span>
+                    <input v-model="form.noteDate" type="date" class="m-in" />
+                  </label>
+                  <label class="m-field">
+                    <span>收货时间</span>
+                    <div class="m-duo">
+                      <input v-model="receiveDate" type="date" class="m-in" />
+                      <input v-model="receiveTime" type="time" class="m-in" />
+                    </div>
+                  </label>
+                </div>
+                <div class="m-row">
+                  <label class="m-field">
+                    <span>收货仓库</span>
+                    <select v-model="form.warehouse" class="m-in">
+                      <option v-for="w in SITES" :key="w" :value="w">{{ w }}</option>
+                    </select>
+                  </label>
+                  <label class="m-field">
+                    <span>收料员</span>
+                    <select v-model="form.receiver" class="m-in">
+                      <option v-for="r in receiverOptions" :key="r" :value="r">{{ r }}</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="m-row">
+                  <label class="m-field">
+                    <span>外包装情况</span>
+                    <select v-model="form.packingStatus" class="m-in">
+                      <option v-for="p in PACK_STATUS" :key="p" :value="p">{{ p }}</option>
+                    </select>
+                  </label>
+                  <div class="m-field">
+                    <span>存放标识</span>
+                    <div class="m-duo">
+                      <input v-model="form.storeTag" class="m-in" :placeholder="autoTag + '（自动）'" />
+                      <button class="m-mini" @click.prevent="form.storeTag = ''">自动</button>
+                    </div>
+                  </div>
+                </div>
+                <label class="m-field">
+                  <span>收货单号（自动生成）</span>
+                  <input :value="preview.no" class="m-in" disabled />
+                </label>
+                <div v-if="abnormalCount" class="m-alert">异常 {{ abnormalCount }} 行 → 提交后生成收货异常单</div>
+              </div>
+              <div class="m-sheet-f">
+                <button class="m-btn primary wide" @click="docSheet = false">完成</button>
+              </div>
+            </div>
+          </div>
+        </template>
+
+        <!-- 屏 B：商品盘点 -->
+        <template v-else-if="activeLine">
+          <div class="m-nav">
+            <button class="m-back" @click="backToDoc">‹ 送货单</button>
+            <div class="m-nav-t">
+              <b>商品盘点</b>
+              <span>第 {{ countIndex + 1 }} / {{ form.lines.length }} 行</span>
+            </div>
+            <span class="m-chip" :class="lineStatus(activeLine).cls">{{ lineStatus(activeLine).text }}</span>
+          </div>
+
+          <div class="m-scroll">
+            <div class="m-hero">
+              <div class="m-hero-b">
+                <b>{{ activeLine.rawName || '未填品名' }}</b>
+                <span class="m-hero-code">{{ activeLine.spec || '未填料号' }}</span>
+                <span class="m-hero-pkg">包装 {{ activeLine.pkgCount || 1 }}{{ pkgUnitOf(activeLine) }} · 每{{ pkgUnitOf(activeLine) }} {{ activeLine.perPackage || perPackageOf(activeLine) || '—' }} {{ activeLine.unit || '个' }}</span>
+              </div>
+            </div>
+
+            <div class="m-photocard">
+              <div class="m-sec-t">
+                <b>现场照片</b>
+                <span>实物 / 外箱 / 破损点 · {{ (activeLine.photos || []).length }}/{{ PHOTO_MAX }} 张</span>
+                <button v-if="(activeLine.photos || []).length" class="m-link" @click="activeLine.photos = []">清空</button>
+              </div>
+              <div class="m-photos">
+                <div v-for="(p, i) in activeLine.photos" :key="i" class="m-photo">
+                  <img :src="p" alt="现场照片" />
+                  <button class="m-photo-x" @click="delPhoto(activeLine, i)">×</button>
+                </div>
+                <button v-if="(activeLine.photos || []).length < PHOTO_MAX" class="m-photo-add" @click="photoRef.click()">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6">
+                    <path d="M3 8.5h3l1.5-2h9L18 8.5h3v10H3z" stroke-linejoin="round" />
+                    <circle cx="12" cy="13" r="3.2" />
+                  </svg>
+                  <span>拍照</span>
+                </button>
+              </div>
+              <div v-if="(activeLine.photos || []).length < PHOTO_MAX" class="m-photo-tip">
+                演示可点 <button class="m-link" @click="samplePhoto">用示例图</button>
+              </div>
+              <input ref="photoRef" type="file" accept="image/*" capture="environment" style="display:none" @change="pickPhoto" />
+            </div>
+
+            <div class="m-totalcard">
+              <div class="m-total-top">
+                <div class="m-total-num">
+                  <span>合计</span>
+                  <b>{{ hasSegs(activeLine) ? segQty(activeLine) : 0 }}</b>
+                  <em>{{ activeLine.unit || '个' }}</em>
+                </div>
+                <span v-if="hasSegs(activeLine)" class="m-chip big" :class="liveDiff < 0 ? 'short' : liveDiff > 0 ? 'over' : 'ok'">
+                  {{ liveDiff === 0 ? '与送货数一致' : '差异 ' + (liveDiff > 0 ? '+' : '') + liveDiff }}
+                </span>
+                <span v-else class="m-chip big none">未开始清点</span>
+              </div>
+              <div class="m-total-sub">
+                送货 {{ activeLine.sentQty || 0 }} {{ activeLine.unit || '个' }}<span v-if="hasSegs(activeLine)"> · 覆盖 {{ segBoxes(activeLine) }} {{ pkgUnitOf(activeLine) }}</span>
+              </div>
+            </div>
+
+            <div class="m-segcard">
+              <div class="m-sec-t">
+                <b>分段清点</b><span>按箱号区间点</span>
+                <button v-if="(activeLine.countSegs || []).length" class="m-link" @click="clearCount(activeLine)">清空</button>
+              </div>
+              <div v-if="(activeLine.countSegs || []).length" class="m-seg-tb">
+                <div class="m-seg-th">
+                  <span>起箱号</span><span>止箱号</span><span>件数</span><span>每箱</span><i />
+                </div>
+                <div v-for="(s, si) in activeLine.countSegs" :key="si" class="m-seg-tr">
+                  <input v-model.number="s.from" type="number" inputmode="numeric" min="1" class="m-in" />
+                  <input v-model.number="s.to" type="number" inputmode="numeric" min="1" class="m-in" />
+                  <input v-model.number="s.qty" type="number" inputmode="numeric" min="0" class="m-in q" />
+                  <span class="m-seg-avg">{{ (+s.to || 0) >= (+s.from || 0) && (+s.to || 0) > 0 ? ((+s.qty || 0) / ((+s.to || 0) - (+s.from || 0) + 1)).toFixed(1) : '—' }}</span>
+                  <button class="m-x" @click="removeSeg(activeLine, si)">✕</button>
+                </div>
+              </div>
+              <div v-else class="m-seg-empty">还没分段。点「添加一段」按箱点，或直接按送货数全部接收。</div>
+              <div v-if="segErr" class="m-alert">{{ segErr }}</div>
+              <button class="m-addseg" @click="addSeg(activeLine)">＋ 添加一段</button>
+              <button class="m-acceptall" @click="acceptAll(activeLine)">按送货数全部接收（{{ activeLine.sentQty || 0 }} {{ activeLine.unit || '个' }}）</button>
+              <div class="m-tip" style="padding:8px 0 0">每段填「起箱号 – 止箱号 + 该段件数」，新一段默认接着上一段编号。</div>
+            </div>
+          </div>
+
+          <div class="m-foot2">
+            <span class="m-foot-info">送 {{ activeLine.sentQty || 0 }} · 盘 {{ hasSegs(activeLine) ? segQty(activeLine) : 0 }}</span>
+            <button class="m-btn primary" @click="saveCount">保存盘点</button>
+          </div>
+        </template>
       </div>
-    </PadFrame>
+    </PhoneShell>
 
-    <div>
+    <div class="arrival-side">
       <div class="panel">
         <div class="panel-h"><b>PAD 端说明</b></div>
         <div class="panel-b small muted" style="line-height:2">
-          手机上就是这个界面：<b>填供应商名称 → 扫供应商单号 → 增删明细 → 拍照 → 提交</b>。<br />
-          用真机时，USB/蓝牙扫码枪是键盘模拟输入，聚焦到「供应商送货单号」输入框就能直接扫
-          （供应商的纸质单一般带条码），<b>不需要装 App、不需要原生开发</b>。<br />
-          车间没网也没关系：提交先落本地缓存，联网后自动补传（演示版直接用浏览器存储模拟）。
+          两步走：<b>送货单页照抄品名 / 料号 / 送货数</b>，点行内「去盘点」进商品页点数量。<br />
+          大批量按箱号分段点，例如 <b>1–100 箱 500、101–200 箱 400</b>，合计与差异实时算；也可以一键按送货数全部接收。<br />
+          未盘的行按送货数收；少收自动标「缺数」，提交后进入到货匹配并生成收货异常。
         </div>
       </div>
       <div class="panel">
@@ -694,151 +996,20 @@ function perPackageOf (l) {
     </div>
   </div>
 
-  <!-- PAD 明细详情弹窗：列表只做摘要，点「详情」在这里填 -->
-  <el-dialog
-    v-model="lineDialog"
-    :title="lineDraft ? `第 ${lineIndex + 1} 行 · ${lineDraft.rawName || '新明细'}` : '明细'"
-    :width="padMode === 'pc' ? '560px' : '360px'"
-    append-to-body
-    :class="padMode === 'pc' ? 'arrival-dlg dlg-pc' : 'arrival-dlg'"
-  >
-    <template v-if="lineDraft">
-      <div class="dlg-lot">
-        <span class="pl-lb" style="margin:0">批次 LOT</span>
-        <span class="mono">{{ lineDraft.lot || '提交后自动生成' }}</span>
-        <span v-if="lineDraft.abnormal !== '无'" class="warn-txt">→ 异常区</span>
-      </div>
-      <div class="dlg-grid">
-        <label class="pl-f">
-          <span class="pl-lb">品名（必填）</span>
-          <el-input v-model="lineDraft.rawName" size="small" placeholder="品名照抄送货单" />
-        </label>
-      </div>
-      <div class="dlg-grid">
-        <label class="pl-f">
-          <span class="pl-lb">料号（选填）</span>
-          <el-input v-model="lineDraft.spec" size="small" placeholder="纸单上的料号" />
-        </label>
-      </div>
-      <div class="pl-grid2 dlg-grid">
-        <label class="pl-f">
-          <span class="pl-lb">送货数</span>
-          <el-input-number v-model="lineDraft.sentQty" size="small" :min="0" :controls="false" class="pl-num" />
-        </label>
-        <label class="pl-f">
-          <span class="pl-lb">包装方式</span>
-          <el-select v-model="lineDraft.packing" size="small" @change="onPacking(lineDraft)">
-            <el-option v-for="p in PACKINGS" :key="p" :label="p" :value="p" />
-          </el-select>
-        </label>
-      </div>
-      <div class="pl-grid3 dlg-grid">
-        <label class="pl-f">
-          <span class="pl-lb">实收数量</span>
-          <el-input-number v-if="!(lineDraft.pkgGroups || []).length" v-model="lineDraft.qty" size="small" :min="0" :controls="false" class="pl-num" />
-          <div v-else class="pl-ro mono">{{ lineDraft.qty }}</div>
-        </label>
-        <label class="pl-f">
-          <span class="pl-lb">实收件数</span>
-          <el-input-number v-model="lineDraft.pkgCount" size="small" :min="1" :controls="false" class="pl-num" />
-        </label>
-        <label class="pl-f">
-          <span class="pl-lb">包装单位</span>
-          <el-select v-model="lineDraft.pkgUnit" size="small">
-            <el-option v-for="u in PKG_UNITS" :key="u" :label="u" :value="u" />
-          </el-select>
-        </label>
-      </div>
-      <div class="pl-grid2 dlg-grid">
-        <label class="pl-f">
-          <span class="pl-lb">包装换算（自动）</span>
-          <div class="pl-ro mono">{{ packConvShort(lineDraft) }}</div>
-        </label>
-        <label class="pl-f">
-          <span class="pl-lb">外包装</span>
-          <el-select v-model="lineDraft.packingStatus" size="small">
-            <el-option v-for="p in PACK_STATUS" :key="p" :label="p" :value="p" />
-          </el-select>
-        </label>
-      </div>
-      <div class="dlg-grid">
-        <div class="row-flex" style="margin-bottom:4px">
-          <span class="pl-lb" style="margin:0">分箱明细（可选）</span>
-          <span style="flex:1" />
-          <button class="pl-link" @click.prevent="addGroup(lineDraft)">＋ 加一组</button>
-        </div>
-        <div v-for="(g, gi) in (lineDraft.pkgGroups || [])" :key="gi" class="pkg-row">
-          <el-input-number v-model="g.count" size="small" :min="1" :controls="false" class="pl-num" style="width:62px" @change="applyGroups(lineDraft)" />
-          <span class="tiny muted2">{{ pkgUnitOf(lineDraft) }} ×</span>
-          <el-input-number v-model="g.qty" size="small" :min="0" :controls="false" class="pl-num" style="width:84px" @change="applyGroups(lineDraft)" />
-          <span class="tiny muted2">个</span>
-          <span style="flex:1" />
-          <button class="pl-link" @click.prevent="lineDraft.pkgGroups.splice(gi, 1); applyGroups(lineDraft)">删除</button>
-        </div>
-        <div v-if="(lineDraft.pkgGroups || []).length" class="tiny muted2">
-          合计 {{ groupTotals(lineDraft).count }} {{ pkgUnitOf(lineDraft) }} / {{ groupTotals(lineDraft).qty }} 个
-        </div>
-      </div>
-      <div class="pl-grid2 dlg-grid">
-        <label class="pl-f">
-          <span class="pl-lb">异常说明</span>
-          <el-select v-model="lineDraft.abnormal" size="small">
-            <el-option v-for="a in ABNORMALS" :key="a" :label="a" :value="a" />
-          </el-select>
-        </label>
-        <label class="pl-f">
-          <span class="pl-lb">异常描述</span>
-          <el-input v-model="lineDraft.abnormalDesc" size="small" :disabled="lineDraft.abnormal === '无'" :placeholder="lineDraft.abnormal === '其他' ? '必填' : '选填'" />
-        </label>
-      </div>
-    </template>
-    <template #footer>
-      <el-button size="small" @click="lineDialog = false">取消</el-button>
-      <el-button size="small" type="primary" @click="saveLine">完成</el-button>
-    </template>
-  </el-dialog>
 </template>
 
 <style scoped>
-.pad-line {
-  border: 1px solid #e6eaef; border-radius: 6px; padding: 6px 8px; margin-bottom: 7px;
-  background: #fff;
-}
-.pad-line.bad { border-color: #f0d6d6; border-left: 2px solid #e08b8b; }
-.pl-head { display: flex; align-items: center; gap: 6px; }
 .pl-no {
   flex: 0 0 16px; text-align: center; font-size: 11px; color: #94a3b8;
   font-variant-numeric: tabular-nums;
 }
-.pl-name { flex: 1; min-width: 0; }
 .pl-del { padding: 0 2px; flex: 0 0 auto; }
-.pl-hint { font-size: 10px; color: #d98080; padding-left: 22px; margin-top: 3px; }
-.pl-main { display: flex; align-items: flex-end; gap: 6px; margin-top: 6px; padding-left: 22px; }
-.pl-f-qty { flex: 0 0 76px; }
-.pl-f-unit { flex: 0 0 62px; }
-.pl-more {
-  margin-left: auto; height: 26px; padding: 0; border: 0; background: none;
-  font-size: 11px; color: #0f766e; white-space: nowrap; align-self: center;
-}
-.pl-summary {
-  margin: 5px 0 0 22px; font-size: 10px; line-height: 1.4; color: #94a3b8;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.pl-prefix { font-size: 11px; color: #94a3b8; }
-.pl-label-row { height: 18px; align-items: center; margin-bottom: 4px; }
-.pl-lbl {
-  display: block; height: 18px; line-height: 18px; margin-bottom: 4px;
-  font-size: 10px; color: #94a3b8; white-space: nowrap;
-}
+.pl-hint { font-size: 10px; color: #d98080; margin-top: 3px; }
 .pl-link {
   height: 18px; padding: 0; border: 0; background: none;
   font-size: 11px; line-height: 18px; color: #0f766e; white-space: nowrap;
 }
-.pl-grid2, .pl-grid3 { display: grid; gap: 6px; margin-top: 5px; padding-left: 22px; }
-.pl-grid2 { grid-template-columns: 1fr 1.08fr; }
-.pl-grid3 { grid-template-columns: 1fr 1fr 1fr; }
-.dlg-grid { padding-left: 0; margin-top: 8px; }
-/* PC 端：表单三列、凭证栏固定、明细卡片两列、弹窗三列 */
+/* PC 端：表单三列、凭证栏固定、明细卡片两列 */
 .form-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 16px; }
 @media (min-width: 1000px) { .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (min-width: 1400px) { .form-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
@@ -876,27 +1047,14 @@ function perPackageOf (l) {
 .pc-pack { flex: 0 0 auto; font-size: 10px; color: #94a3b8; white-space: nowrap; }
 .pc-line .pl-hint { flex: 0 0 auto; padding-left: 0; margin-top: 0; }
 .sum-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.dlg-pc .pl-grid2, .dlg-pc .pl-grid3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .pkg-row { display: flex; align-items: center; gap: 5px; margin-bottom: 4px; }
-.arrival-dlg :global(.el-dialog__body) { max-height: 60vh; overflow-y: auto; padding-top: 8px; }
-.pl-ro {
-  height: 24px; line-height: 24px; padding: 0 8px; border: 1px dashed #dfe5ec;
-  border-radius: 4px; font-size: 12px; color: #475569; background: #fafbfc;
-}
-.dlg-lot {
-  display: flex; align-items: center; gap: 6px;
-  padding: 5px 8px; background: #f7fafc; border-radius: 5px; font-size: 12px;
-}
-.pl-f { display: block; min-width: 0; }
 .pl-lb {
   display: block; font-size: 10px; line-height: 1.2; color: #94a3b8; margin-bottom: 3px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.pad-line .el-select, .pad-line .el-input-number, .pad-line .el-input { width: 100%; }
 .pl-num :deep(.el-input__inner) { text-align: right; font-variant-numeric: tabular-nums; }
 
 /* 拍照留痕位 */
-.shot-row { display: flex; gap: 6px; flex-wrap: wrap; }
 .shot {
   display: flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px;
   border: 1px dashed #cfd8e2; border-radius: 5px; background: #fbfcfd; font-size: 12px; color: #64748b;
@@ -904,4 +1062,184 @@ function perPackageOf (l) {
 .shot.on { border-style: solid; border-color: #86c5a5; background: #f2fbf5; color: #15803d; }
 .shot-st { font-size: 10px; color: #a8b3bf; }
 .shot.on .shot-st { color: #15803d; }
+
+/* PC 明细下方的分段只读条（PAD 盘点的结果） */
+.pc-segs {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 5px 8px 5px 34px; margin-top: -2px;
+  background: #f6fbfa; border: 1px solid #ddefeb; border-top: 0; border-radius: 0 0 6px 6px;
+  font-size: 10.5px; color: #0f766e;
+}
+.pc-segs-l { color: #64748b; }
+
+/* ---- PAD 现场：屏A 送货单 / 屏B 商品盘点 ---- */
+.arrival-stage { display: grid; grid-template-columns: 390px minmax(0, 1fr); gap: 20px; align-items: start; justify-items: center; }
+.arrival-stage :deep(.m-pad) { width: 390px; height: 760px; }
+.arrival-stage :deep(.m-screen) { display: flex; flex-direction: column; overflow: hidden; }
+.arrival-side { width: 100%; display: flex; flex-direction: column; gap: 12px; }
+.arrival-side .panel { width: 100%; }
+
+.m-page { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #f2f5f7; position: relative; }
+.m-scroll { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 10px 10px 14px; }
+
+.m-nav { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 9px 12px; background: linear-gradient(135deg, #12857c, #16b3a5); color: #fff; }
+.m-nav-t { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; text-align: center; }
+.m-nav-t.left { text-align: left; }
+.m-nav-t b { font-size: 15px; font-weight: 600; }
+.m-nav-t span { font-size: 10.5px; opacity: .82; }
+.m-back { border: 0; background: rgba(255,255,255,.16); color: #fff; height: 26px; padding: 0 8px; border-radius: 4px; font-size: 11.5px; }
+.m-prog2 { font-size: 11px; background: rgba(255,255,255,.18); border-radius: 10px; padding: 3px 9px; white-space: nowrap; }
+
+/* 拍照识别卡 */
+.m-shotcard { background: #fff; border-radius: 9px; padding: 8px; margin-bottom: 9px; box-shadow: 0 1px 3px rgba(15,23,42,.05); }
+.m-shot-main {
+  width: 100%; border: 1px dashed #b9ddd6; background: #f6faf9; border-radius: 7px;
+  padding: 10px 12px; display: flex; align-items: center; gap: 9px; text-align: left;
+}
+.m-shotcard.done .m-shot-main { border-style: solid; border-color: #b7e0c3; background: #f4fbf6; }
+.m-shot-ico { width: 30px; height: 30px; border-radius: 50%; background: #e7f4f1; display: grid; place-items: center; font-size: 15px; flex: 0 0 auto; }
+.m-shotcard.done .m-shot-ico { background: #e6f6ea; color: #15803d; }
+.m-shot-t { display: block; font-size: 12.5px; font-weight: 600; color: #1e293b; }
+.m-shot-s { display: block; font-size: 10px; color: #94a3b8; margin-top: 1px; }
+.m-shot-act { margin-left: auto; font-size: 10.5px; color: #0f766e; border: 1px solid #b9ddd6; border-radius: 10px; padding: 2px 8px; flex: 0 0 auto; }
+.m-demo-link { display: block; margin: 7px auto 0; border: 0; background: none; font-size: 10px; color: #a8b3bf; text-decoration: underline; }
+
+/* 单据折叠摘要 */
+.m-docrow { width: 100%; display: flex; align-items: center; gap: 9px; background: #fff; border: 0; border-radius: 9px; padding: 10px 11px; margin-bottom: 10px; text-align: left; box-shadow: 0 1px 3px rgba(15,23,42,.05); }
+.m-docrow-i { width: 30px; height: 30px; border-radius: 7px; background: #eaf6f3; color: #0f766e; font-size: 12px; font-weight: 600; display: grid; place-items: center; flex: 0 0 auto; }
+.m-docrow-b { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.m-docrow-b b { font-size: 12.5px; color: #1e293b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m-docrow-b small { font-size: 10px; color: #94a3b8; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m-docrow-more { font-size: 10.5px; color: #0f766e; flex: 0 0 auto; }
+
+.m-sec-t { display: flex; align-items: baseline; gap: 6px; padding: 2px 2px 7px; }
+.m-sec-t b { font-size: 12px; color: #334155; }
+.m-sec-t span { font-size: 10px; color: #94a3b8; margin-left: auto; }
+.m-sec-t .m-link { margin-left: auto; }
+
+/* 商品卡 */
+.m-item { background: #fff; border-radius: 9px; padding: 10px 11px; margin-bottom: 8px; box-shadow: 0 1px 3px rgba(15,23,42,.05); }
+.m-item-h { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; }
+.m-item-h b { font-size: 12.5px; color: #1e293b; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-no { flex: 0 0 18px; height: 18px; border-radius: 50%; background: #f1f5f9; color: #64748b; font-size: 10px; display: grid; place-items: center; }
+.m-item-h .m-chip { margin-left: auto; }
+.m-x { border: 0; background: none; color: #cbd5e1; font-size: 12px; padding: 0 2px; flex: 0 0 auto; }
+.m-x:active { color: #b91c1c; }
+.m-field { display: block; min-width: 0; margin-bottom: 7px; }
+.m-field > span { display: block; font-size: 10px; color: #94a3b8; margin-bottom: 3px; }
+.m-in {
+  width: 100%; min-width: 0; height: 32px; border: 1px solid #dfe6ec; border-radius: 5px;
+  padding: 0 8px; font-size: 12.5px; color: #1e293b; background: #fff; outline: none;
+  -webkit-appearance: none; appearance: none;
+}
+.m-in:focus { border-color: #0f766e; box-shadow: 0 0 0 2px rgba(15,118,110,.1); }
+.m-in:disabled { background: #f8fafc; color: #94a3b8; }
+.m-in.bad { border-color: #e08b8b; background: #fdf6f6; }
+input[type="number"].m-in::-webkit-outer-spin-button,
+input[type="number"].m-in::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+input[type="number"].m-in { -moz-appearance: textfield; }
+.m-row { display: flex; gap: 7px; }
+.m-row > .m-field { flex: 1; }
+.m-row > .w-sent { flex: 0 0 150px; }
+.m-qty { display: flex; align-items: center; gap: 4px; }
+.m-qty .m-in { flex: 1; font-weight: 600; }
+.m-unit {
+  flex: 0 0 56px; height: 32px; border: 1px solid #dfe6ec; border-radius: 5px;
+  background: #fff; color: #334155; font-size: 12px; padding: 0 2px 0 6px;
+}
+
+.m-chip { font-size: 9.5px; padding: 1px 7px; border-radius: 9px; white-space: nowrap; flex: 0 0 auto; }
+.m-chip.none { background: #f1f5f9; color: #94a3b8; }
+.m-chip.ok { background: #eaf6ee; color: #15803d; }
+.m-chip.short { background: #fdecec; color: #b91c1c; }
+.m-chip.over { background: #fff4e5; color: #b45309; }
+.m-chip.big { font-size: 10.5px; padding: 3px 9px; }
+
+.m-countbtn {
+  width: 100%; height: 34px; border: 1px solid #cde9e3; border-radius: 6px; background: #f6fbfa;
+  display: flex; align-items: center; gap: 6px; padding: 0 10px; font-size: 11px; color: #64748b;
+}
+.m-countbtn b { margin-left: auto; font-size: 11.5px; color: #0f766e; font-weight: 600; }
+.m-countbtn.done { background: #f7f9fb; border-color: #e2e8f0; }
+
+.m-addline { width: 100%; height: 34px; border: 1px dashed #cfd8e2; border-radius: 7px; background: #fbfcfd; color: #64748b; font-size: 12px; margin: 2px 0 8px; }
+.m-tip { font-size: 9.5px; line-height: 1.6; color: #a8b3bf; padding: 0 2px 6px; }
+.m-alert { background: #fdf3f3; border: 1px solid #f3c2c2; color: #b91c1c; border-radius: 5px; padding: 6px 9px; font-size: 10.5px; margin-bottom: 8px; }
+
+/* 底栏 */
+.m-foot2 { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: #fff; border-top: 1px solid #e8edf2; }
+.m-foot-info { font-size: 10.5px; color: #64748b; }
+.m-btn { height: 34px; padding: 0 14px; border-radius: 5px; font-size: 12.5px; border: 1px solid #dfe6ec; background: #fff; color: #475569; }
+.m-btn.primary { margin-left: auto; background: #0f766e; border-color: #0f766e; color: #fff; font-weight: 600; min-width: 104px; }
+.m-btn.primary:disabled { opacity: .5; }
+.m-btn.wide { width: 100%; margin-left: 0; }
+
+/* 单据抽屉 */
+.m-mask { position: absolute; inset: 0; background: rgba(15,23,42,.42); z-index: 30; display: flex; align-items: flex-end; }
+.m-sheet { width: 100%; max-height: 86%; background: #fff; border-radius: 14px 14px 0 0; display: flex; flex-direction: column; animation: mUp .18s ease-out; }
+@keyframes mUp { from { transform: translateY(18px); opacity: .7; } to { transform: none; opacity: 1; } }
+.m-sheet-h { flex: 0 0 auto; display: flex; align-items: center; padding: 12px 14px 8px; }
+.m-sheet-h b { font-size: 14px; }
+.m-sheet-x { margin-left: auto; border: 0; background: none; font-size: 14px; color: #94a3b8; }
+.m-sheet-b { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 14px 10px; }
+.m-sheet-f { flex: 0 0 auto; padding: 8px 14px 12px; border-top: 1px solid #eef2f6; }
+.m-opts { display: flex; gap: 5px; flex-wrap: wrap; }
+.m-opts button { border: 1px solid #dfe6ec; background: #fff; border-radius: 14px; height: 27px; padding: 0 11px; font-size: 11px; color: #475569; }
+.m-opts button.on { border-color: #0f766e; color: #0f766e; background: #f0faf8; font-weight: 600; }
+.m-duo { display: flex; gap: 5px; }
+.m-duo .m-in { flex: 1; }
+.m-mini { flex: 0 0 auto; border: 1px solid #dfe6ec; background: #f8fafc; border-radius: 5px; height: 32px; padding: 0 8px; font-size: 10.5px; color: #64748b; }
+
+/* 屏 B：盘点 */
+.m-hero { display: flex; align-items: center; gap: 11px; background: linear-gradient(135deg, #12857c, #16b3a5); border-radius: 9px; padding: 12px; color: #fff; margin-bottom: 9px; }
+.m-photocard { background: #fff; border-radius: 9px; padding: 10px 11px 11px; margin-bottom: 9px; box-shadow: 0 1px 3px rgba(15,23,42,.05); }
+.m-photos { display: flex; flex-wrap: wrap; gap: 7px; }
+.m-photo { position: relative; width: 56px; height: 56px; border-radius: 7px; overflow: hidden; border: 1px solid #e6eaef; }
+.m-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.m-photo-x { position: absolute; top: 0; right: 0; width: 17px; height: 17px; border: 0; border-radius: 0 0 0 7px; background: rgba(15,23,42,.6); color: #fff; font-size: 11px; line-height: 17px; padding: 0; }
+.m-photo-add { width: 56px; height: 56px; border: 1px dashed #cfd8e0; border-radius: 7px; background: #f8fafc; color: #64748b; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 9px; }
+.m-photo-tip { font-size: 9.5px; color: #94a3b8; margin-top: 6px; }
+.m-photo-tip .m-link { font-size: 9.5px; }
+.m-hero-b { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.m-hero-b b { font-size: 13.5px; line-height: 1.35; }
+.m-hero-code { font-size: 10.5px; opacity: .85; font-family: Consolas, monospace; margin-top: 2px; }
+.m-hero-pkg { font-size: 10px; opacity: .82; margin-top: 4px; }
+
+.m-totalcard { background: #fff; border-radius: 9px; padding: 12px; margin-bottom: 9px; box-shadow: 0 1px 3px rgba(15,23,42,.05); }
+.m-total-top { display: flex; align-items: center; gap: 8px; }
+.m-total-num { display: flex; align-items: baseline; gap: 5px; }
+.m-total-num span { font-size: 11px; color: #64748b; }
+.m-total-num b { font-size: 30px; line-height: 1; font-weight: 700; color: #0f766e; font-variant-numeric: tabular-nums; }
+.m-total-num em { font-style: normal; font-size: 11px; color: #94a3b8; }
+.m-total-top .m-chip { margin-left: auto; }
+.m-total-sub { font-size: 10px; color: #94a3b8; margin-top: 6px; }
+
+.m-segcard { background: #fff; border-radius: 9px; padding: 10px 11px 11px; box-shadow: 0 1px 3px rgba(15,23,42,.05); }
+.m-seg-th, .m-seg-tr { display: grid; grid-template-columns: 1fr 1fr 1.1fr 42px 18px; gap: 5px; align-items: center; }
+.m-seg-th { font-size: 9px; color: #a8b3bf; padding: 3px 0 4px; }
+.m-seg-tr { margin-bottom: 5px; }
+.m-seg-tr .m-in { height: 30px; padding: 0 5px; font-size: 12px; }
+.m-seg-tr .m-in.q { font-weight: 600; }
+.m-seg-avg { font-size: 10px; color: #94a3b8; text-align: center; }
+.m-seg-tr .m-x { justify-self: center; }
+.m-seg-empty { font-size: 10.5px; color: #a8b3bf; background: #f8fafc; border-radius: 6px; padding: 12px 10px; text-align: center; margin: 4px 0 8px; }
+.m-addseg { width: 100%; height: 32px; border: 1px dashed #b9ddd6; border-radius: 6px; background: #f6fbfa; color: #0f766e; font-size: 11.5px; margin-top: 4px; }
+.m-acceptall { width: 100%; height: 32px; border: 1px solid #dfe6ec; border-radius: 6px; background: #fff; color: #475569; font-size: 11.5px; margin-top: 6px; }
+.m-link { border: 0; background: none; font-size: 10px; color: #0f766e; padding: 0; }
+
+/* 窄屏：侧栏隐藏，手机壳铺满整屏（真机就是这个形态） */
+@media (max-width: 900px) {
+  .arrival-stage { grid-template-columns: minmax(0, 1fr); justify-items: stretch; }
+  .arrival-side { display: none; }
+}
+@media (max-width: 640px) {
+  .arrival-stage { gap: 0; }
+  .arrival-stage :deep(.m-pad) {
+    width: 100%; height: calc(100vh - 46px); height: calc(100dvh - 46px);
+    border-radius: 0; padding: 0; box-shadow: none; background: #fff;
+  }
+  .arrival-stage :deep(.m-pad .screen) { border-radius: 0; }
+  .arrival-stage :deep(.m-pad .notch) { display: none; }
+  .arrival-stage :deep(.m-statusbar) { display: none; }
+}
 </style>

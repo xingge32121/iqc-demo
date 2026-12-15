@@ -14,6 +14,7 @@ function load() {
       if (s && s.meta && s.suppliers) {
         /* 老缓存升级：补上后加的出货检验 / 仓库数据 */
         if (!s.oqcOrders) s.oqcOrders = buildSeed().oqcOrders
+        if (!s.dicts) s.dicts = buildSeed().dicts
         if (!s.warehouses) { const b = buildSeed(); s.warehouses = b.warehouses; s.stocks = b.stocks }
         if (!s.stocks) s.stocks = []
         /* 产品图片按料号从种子补（旧缓存没有 image 字段） */
@@ -238,6 +239,10 @@ export const useDemo = defineStore('demo', {
           pkgUnit: l.pkgUnit || '箱',
           pkgCount: +l.pkgCount || 1,
           pkgGroups: (l.pkgGroups || []).filter(g => (+g.count || 0) > 0).map(g => ({ count: +g.count || 0, qty: +g.qty || 0 })),
+          countSegs: (l.countSegs || [])
+            .filter(s => (+s.to || 0) >= (+s.from || 0) && (+s.qty || 0) > 0)
+            .map(s => ({ from: +s.from || 0, to: +s.to || 0, qty: +s.qty || 0 })),
+          photos: (l.photos || []).filter(Boolean),
           perPackage: (Number(l.pkgCount) || 0) ? Math.round((Number(l.qty) || 0) / Number(l.pkgCount)) : 0,
           packingStatus: l.packingStatus || '正常',
           lot: l.lot || (lotPrefix + String(lotSeq).padStart(4, '0')),
