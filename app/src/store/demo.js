@@ -123,6 +123,8 @@ export const useDemo = defineStore('demo', {
       const role = this.role
       this.$state = { ...buildSeed(), role, guideOpen: false, dirtyTick: 1 }
       this.save()
+      /* 收货登记的现场草稿是独立 key，重置演示时一并清掉，避免下次进页面恢复旧单据 */
+      try { localStorage.removeItem('qms-arrival-draft-v1') } catch (e) {}
     },
     syncMaster() {
       return new Promise(resolve => {

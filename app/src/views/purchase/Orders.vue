@@ -46,8 +46,16 @@ const detail = computed(() => {
 
 const relatedDeliveries = computed(() => {
   if (!detail.value) return []
-  return d.deliveries.filter(dv => dv.lines.some(l => l.poNo === detail.value.no))
+  /* 一行货拆多张 PO 时，行上的 poNo 只保留第一段；后面的 PO 要看 splits 才能找到同一张送货单 */
+  return d.deliveries.filter(dv => dv.lines.some(l =>
+    l.poNo === detail.value.no || (l.splits || []).some(s => s.poNo === detail.value.no)
+  ))
 })
+
+/* 关联送货单展开后，只列真正挂到当前 PO 的明细行（兼容拆单 splits） */
+const relatedLinesOf = (dv) => (dv.lines || []).filter(l =>
+  detail.value && (l.poNo === detail.value.no || (l.splits || []).some(s => s.poNo === detail.value.no))
+)
 
 /* 到货 / 检验 / 入库链路：按订单行把每段到货展开 */
 const arrivalSegments = computed(() => {
@@ -294,6 +302,49 @@ const money = n => (n || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, 
 
       <div style="margin:14px 0 8px;font-weight:600">关联送货单</div>
       <el-table :data="relatedDeliveries" size="small" border>
+        <el-table-column type="expand" width="36">
+          <template #default="{ row: dv }">
+            <div style="padding:6px 10px 10px 46px">
+              <div class="tiny muted2" style="margin-bottom:4px">送货单明细（只列挂到本订单的行）</div>
+              <el-table :data="relatedLinesOf(dv)" size="small">
+                <el-table-column label="#" width="44">
+                  <template #default="{ row: l }">{{ l.ln }}</template>
+                </el-table-column>
+                <el-table-column label="品名" min-width="130">
+                  <template #default="{ row: l }">{{ l.rawName || '—' }}</template>
+                </el-table-column>
+                <el-table-column label="料号" min-width="120">
+                  <template #default="{ row: l }"><span class="mono tiny">{{ l.spec || '—' }}</span></template>
+                </el-table-column>
+                <el-table-column label="送货数" width="80" align="right">
+                  <template #default="{ row: l }">{{ l.sentQty || 0 }}</template>
+                </el-table-column>
+                <el-table-column label="实收" width="80" align="right">
+                  <template #default="{ row: l }">{{ l.qty || 0 }}</template>
+                </el-table-column>
+                <el-table-column label="单位" width="56">
+                  <template #default="{ row: l }">{{ l.unit || '个' }}</template>
+                </el-table-column>
+                <el-table-column label="LOT" width="100">
+                  <template #default="{ row: l }"><span class="mono tiny">{{ l.lot || '—' }}</span></template>
+                </el-table-column>
+                <el-table-column label="匹配 PO 行" min-width="150">
+                  <template #default="{ row: l }">
+                    <template v-if="(l.splits || []).some(s => s.poNo === detail.no)">
+                      <span v-for="(s, si) in l.splits.filter(x => x.poNo === detail.no)" :key="si" class="mono tiny" style="margin-right:6px">
+                        {{ s.poNo }}#{{ s.poLineNo }} ×{{ s.qty }}
+                      </span>
+                    </template>
+                    <span v-else class="mono tiny">{{ l.poNo || '—' }}#{{ l.poLineNo || '' }}</span>
+                  </template>
+                </el-table-column>
+                <template #empty>
+                  <div class="center muted" style="padding:10px">这张送货单没有明细行挂到当前订单</div>
+                </template>
+              </el-table>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column prop="no" label="收货单号" width="140">
           <template #default="{ row }"><span class="mono">{{ row.no }}</span></template>
         </el-table-column>
