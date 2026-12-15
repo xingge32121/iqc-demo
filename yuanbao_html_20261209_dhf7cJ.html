@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>质量检验管理 Demo（送货单主子 + 批量匹配 + 列表视图）</title>
+<style>
+  body{font-family:"Microsoft YaHei","WenQuanYi Micro Hei",sans-serif;margin:0;background:#f0f2f5;color:#222;font-size:13px}
+  header{background:#0f766e;color:#fff;padding:10px 16px;display:flex;gap:14px;align-items:center}
+  header b{font-size:15px} header select{height:24px;border-radius:3px;border:none;padding:0 6px}
+  .tabs{display:flex;gap:2px;background:#fff;padding:8px 16px 0;border-bottom:1px solid #dde;flex-wrap:wrap}
+  .tabs div{padding:8px 14px;cursor:pointer;border:1px solid #dde;border-bottom:none;border-radius:4px 4px 0 0;color:#475569}
+  .tabs div.on{background:#0f766e;color:#fff;border-color:#0f766e}
+  main{padding:12px 16px}
+  .bar{background:#fff;border:1px solid #e3e8ee;border-bottom:none;border-radius:4px 4px 0 0;padding:7px 10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .bar input[type=text],.bar input[type=date]{height:24px;border:1px solid #cbd5e1;border-radius:3px;padding:0 6px}
+  button{background:#0f766e;color:#fff;border:none;padding:6px 13px;border-radius:3px;cursor:pointer}
+  button.g{background:#fff;color:#0f766e;border:1px solid #0f766e}
+  button.s{padding:3px 9px;font-size:12px}
+  table{width:100%;border-collapse:collapse;background:#fff;font-size:13px}
+  th,td{border:1px solid #e6eaef;padding:6px 8px;text-align:left;white-space:nowrap}
+  th{background:#f7f9fb;color:#334155;font-weight:500}
+  tbody tr:hover{background:#f0f9f6}
+  .wrap{overflow:auto;max-height:50vh;border:1px solid #e3e8ee}
+  .tag{background:#dbeafe;color:#1d4ed8;padding:1px 7px;border-radius:9px;font-size:12px;margin-right:3px}
+  .ok{background:#16a34a;color:#fff;padding:1px 7px;border-radius:3px}
+  .ng{background:#dc2626;color:#fff;padding:1px 7px;border-radius:3px}
+  .wait{background:#f59e0b;color:#fff;padding:1px 7px;border-radius:3px}
+  .card{background:#fff;border:1px solid #e3e8ee;border-radius:4px;padding:10px 12px;margin-bottom:10px}
+  .hint{color:#64748b;font-size:12px}
+  .grp{background:#f7f9fb;font-weight:600}
+  .modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;place-items:center;z-index:9}
+  .modal>div{background:#fff;padding:18px;border-radius:6px;width:760px;max-height:88vh;overflow:auto}
+  .link{color:#0f766e;cursor:pointer;text-decoration:underline}
+  .unm{color:#b45309}
+  .sub td{background:#fafcff}
+  .lv{font-size:11px;padding:1px 5px;border-radius:3px;background:#eef2f7;color:#475569}
+</style></head>
+<body>
+<header>
+  <b>质量检验管理 Demo</b>
+  <span>角色：</span>
+  <select id="role" onchange="render()"><option>仓库人员</option><option>采购人员</option><option selected>质检员</option><option>质检主管</option></select>
+  <span class="hint" style="color:#cbd5e1">（数据仅存内存，刷新即清空）</span>
+</header>
+<div class="tabs" id="tabs"></div>
+<main id="app"></main>
+
+<!-- 单条匹配弹窗 -->
+<div class="modal" id="mMatch"><div>
+  <h3 style="margin-top:0">🔗 到货匹配（采购人员）</h3>
+  <div id="matchBody"></div>
+  <p style="margin-top:12px"><button onclick="doMatch()">确认匹配并生成检验单</button>
+    <button class="g" onclick="closeModal('mMatch')">取消</button></p>
+</div></div>
+
+<!-- 批量匹配弹窗 -->
+<div class="modal" id="mBatch"><div style="width:900px">
+  <h3 style="margin-top:0">🔗 批量匹配（同供应商多单统一指定采购单）</h3>
+  <div id="batchBody"></div>
+  <p style="margin-top:12px"><button onclick="doBatch()">批量确认并生成检验单</button>
+    <button class="g" onclick="closeModal('mBatch')">取消</button></p>
+</div></div>
+
+<!-- 不合格弹窗 -->
+<div class="modal" id="mNcr"><div>
+  <h3 style="margin-top:0;color:#dc2626">⚠ 检验不合格，已自动生成异常单</h3>
+  <div id="ncrBody"></div>
+  <p class="hint">异常单由编码规则自动生成；对应库存状态置为「冻结」，实物需移入隔离区。</p>
+  <button onclick="closeModal('mNcr')">知道了</button>
+</div></div>
+
+<script>
+/* ========== 配置中心 + 主数据 ========== */
+const groups=["外观检查","尺寸检查","电气性能","机械性能","标识与包装"];
+const items=[
+  {id:"QI-001",g:0,name:"壳体无裂纹变形",way:"目视",type:"bool",std:"无裂纹/变形/缩水/毛刺",photo:true},
+  {id:"QI-002",g:0,name:"表面清洁无异物",way:"目视",type:"bool",std:"无明显污渍",photo:false},
+  {id:"QI-003",g:1,name:"关键尺寸公差",way:"卡尺",type:"num",std:"10.00±0.05",min:9.95,max:10.05,photo:false},
+  {id:"QI-004",g:1,name:"总长",way:"卡尺",type:"num",std:"25.00±0.10",min:24.9,max:25.1,photo:false},
+  {id:"QI-005",g:2,name:"接触电阻",way:"微欧计",type:"num",std:"≤20mΩ",min:0,max:20,photo:false},
+  {id:"QI-006",g:3,name:"插拔力",way:"拉力计",type:"num",std:"5~20N",min:5,max:20,photo:false},
+  {id:"QI-007",g:4,name:"标识清晰正确",way:"目视",type:"bool",std:"料号/批次标识齐全",photo:true}
+];
+const categories=[
+  {id:"C1",name:"连接器",parent:null,plan:["QI-001","QI-007"]},
+  {id:"C2",name:"└ 壳体类",parent:"C1",plan:null},
+  {id:"C3",name:"└ 端子类",parent:"C1",plan:["QI-001","QI-003","QI-005","QI-007"]},
+  {id:"C4",name:"└ 线束",parent:null,plan:["QI-001","QI-004","QI-007"]}
+];
+const products=[
+  {id:"P-1001",pn:"RHT.P008.C35.BK",name:"连接器壳体",cat:"C2",unit:"PCS"},
+  {id:"P-1002",pn:"307-0201180-A",  name:"端子",      cat:"C3",unit:"PCS"},
+  {id:"P-1003",pn:"407-0201183-A",  name:"端子护套",   cat:"C3",unit:"PCS"},
+  {id:"P-1004",pn:"9-050802003",    name:"线束总成",   cat:"C4",unit:"PCS"}
+];
+const suppliers=[{id:"S-001",name:"国达"},{id:"S-002",name:"宏泰"}];
+let alias=[
+  {supplier:"国达",deliveryName:"连接器壳体 黑 P008",pid:"P-1001",hit:3},
+  {supplier:"国达",deliveryName:"端子 307-0201180",  pid:"P-1002",hit:5}
+];
+/* 采购收货计划：送货单号 + 明细行 */
+const poPlan=[
+  {po:"CG20261126MW01",supplier:"国达",waybill:"SF10298811",deliveryNo:"SH2026120901",pid:"P-1001",buyer:"李强",so:"RNS20261126MW01"},
+  {po:"CG20261126MW02",supplier:"国达",waybill:"SF10298811",deliveryNo:"SH2026120901",pid:"P-1002",buyer:"李强",so:"RNS20261126MW01"},
+  {po:"CG20261126MW03",supplier:"国达",waybill:"SF10298812",deliveryNo:"SH2026120901",pid:"P-1003",buyer:"李强",so:"RNS20261126MW01"},
+  {po:"CG20261126MW04",supplier:"国达",waybill:"SF10298812",deliveryNo:"SH2026120901",pid:"P-1004",buyer:"李强",so:"RNS20261126MW01"}
+];
+function planOf(cid){let c=categories.find(x=>x.id===cid);while(c&&!c.plan)c=categories.find(x=>x.id===c.parent);return c?c.plan:[];}
+function judge(it,v){if(it.type==="bool")return{ok:v==="OK",msg:v==="OK"?"合格":v==="NG"?"不合格":""};
+  const n=parseFloat(v);if(isNaN(v)||v==="")return{ok:null,msg:""};return{ok:n>=it.min&&n<=it.max,msg:n>=it.min&&n<=it.max?"合格":"超差"};}
+function sim(a,b){a=a.replace(/[\s（）()【】\[\]]/g,"");b=b.replace(/[\s（）()【】\[\]]/g,"");let n=0;for(const c of a)if(b.includes(c))n++;return n/Math.max(a.length,b.length);}
+
+/* ========== 送货单（头 + 明细行） ========== */
+let seq=10, deliveries=[], orders=[], excepts=[];
+(function seed(){
+  deliveries=[
+    {id:"D-2609-001",date:"2026-12-09",supplierText:"国达",supplierId:"S-001",waybill:"SF10298811",deliveryNo:"SH2026120901",
+     photo:true,status:"已匹配",matched:["L1","L1"],
+     lines:[
+      {ln:1,name:"连接器壳体 黑 P008",qty:500,unit:"PCS",pid:"P-1001",po:"CG20261126MW01",status:"已匹配",level:"L1 运单号/送货单号"},
+      {ln:2,name:"端子 307-0201180",  qty:500,unit:"PCS",pid:"P-1002",po:"CG20261126MW02",status:"已匹配",level:"L2 历史映射"}]},
+    {id:"D-2609-002",date:"2026-12-09",supplierText:"国达",supplierId:"S-001",waybill:"SF10298812",deliveryNo:"SH2026120902",
+     photo:true,status:"部分匹配",matched:["L3","L4"],
+     lines:[
+      {ln:1,name:"端子护套（新料）",qty:500,unit:"PCS",pid:"P-1003",po:"CG20261126MW03",status:"需确认",level:"L3 模糊匹配"},
+      {ln:2,name:"线束总成（新）",  qty:50, unit:"PCS",pid:null,     po:null,           status:"待匹配",level:null}]},
+    {id:"D-2609-003",date:"2026-12-09",supplierText:"宏泰（未建档）",supplierId:null,waybill:"YT88710091",deliveryNo:"SH2026120903",
+     photo:false,status:"待匹配",matched:["L4"],
+     lines:[{ln:1,name:"线束总成 50P 黑色",qty:50,unit:"PCS",pid:null,po:null,status:"待匹配",level:null}]}
+  ];
+  const mk=(t,p,qty,chk,idx)=>({no:(t==="IQC"?"IQC":"OQC")+"20261209-"+String(idx).padStart(3,"0"),type:t,date:"2026-12-09",
+    p:p,qty:qty,chk:chk,orderNo:(t==="IQC"?"CG":"XS")+"2026120926"+(t==="IQC"?"MW":"R0")+String(idx).padStart(2,"0"),
+    person:idx%2?"黄小玲":"凌蓉",project:["外观","尺寸"],lines:null,result:"待检验",status:"待检",rate:"—"});
+  orders=[
+    mk("IQC",products[0],500,50,1),mk("IQC",products[1],500,50,2),mk("IQC",products[2],500,50,3),
+    mk("OQC",products[3],50,20,4),mk("OQC",products[0],500,50,5)
+  ];
+})();
+
+/* ========== 四级匹配 ========== */
+function suggest(d,l){
+  const hitPO=poPlan.find(p=>p.waybill===d.waybill||p.deliveryNo===d.deliveryNo);
+  if(hitPO) return {pid:hitPO.pid,po:hitPO.po,supplierId:suppliers.find(s=>s.name===hitPO.supplier)?.id||d.supplierId,level:"L1 运单号/送货单号精确",score:1};
+  const al=alias.find(x=>x.supplier===d.supplierText&&x.deliveryName===l.name);
+  if(al) return {pid:al.pid,level:"L2 历史映射（"+al.supplier+"/"+al.deliveryName+"）",score:.95};
+  const al2=alias.find(x=>x.deliveryName===l.name);
+  if(al2) return {pid:al2.pid,level:"L2 历史映射（跨供应商）",score:.9};
+  let best=null,bs=0;
+  products.forEach(p=>{const s=sim(l.name,p.name);if(s>bs){bs=s;best=p;}});
+  if(best&&bs>=0.4) return {pid:best.id,level:"L3 模糊匹配（相似度"+(bs*100).toFixed(0)+"%）",score:bs};
+  return {pid:null,level:"L4 无匹配 → 需新建料号/退回",score:0};
+}
+function recalc(d){d.matched=d.lines.map(l=>suggest(d,l).score>=.95?"L2":"L1");
+  const s=new Set(d.lines.map(l=>l.status));
+  d.status=s.has("待匹配")?"部分匹配":(s.has("需确认")?"部分匹配":"已匹配");}
+/* 匹配落库：写别名 + 自动生成检验单 */
+function applyMatch(d,l,pid,po){
+  const p=products.find(x=>x.id===pid);
+  l.pid=pid; l.po=po||null;
+  const sc=suggest(d,l).score;
+  l.status=sc>=.95?"已匹配":"需确认";
+  l.level=sc>=.95?"L2 历史映射":"L3 人工确认";
+  if(!d.supplierId){const sp=suppliers.find(s=>s.name===d.supplierText.replace(/（.*/,""));if(sp)d.supplierId=sp.id;}
+  alias=alias.filter(x=>!(x.supplier===d.supplierText&&x.deliveryName===l.name));
+  alias.push({supplier:d.supplierText,deliveryName:l.name,pid:pid,hit:1});
+  if(!orders.some(o=>o.arrivalId===d.id&&o.lineNo===l.ln)){
+    orders.unshift({no:"IQC20261209-"+String(++seq).padStart(3,"0"),type:"IQC",date:d.date,p:p,qty:l.qty,
+      chk:Math.min(50,l.qty),arrivalId:d.id,lineNo:l.ln,orderNo:po||"—",person:"黄小玲",
+      project:p.cat==="C3"||p.cat==="C4"?["外观","尺寸"]:["外观"],lines:null,result:"待检验",status:"待检",rate:"—"});
+  }
+  recalc(d);
+}
+
+/* ---- 单条匹配弹窗 ---- */
+let oneCtx=null;
+function openMatch(did,ln){
+  const d=deliveries.find(x=>x.id===did), l=d.lines.find(x=>x.ln===ln), s=suggest(d,l);
+  oneCtx={did,ln};
+  document.getElementById("matchBody").innerHTML=`
+    <table><tr><th>送货单</th><td>${d.id} / 行${l.ln}</td><th>送货名称</th><td><b>${l.name}</b></td></tr>
+      <tr><th>供应商（凭证快照）</th><td class="unm">${d.supplierText}</td><th>供应商档案</th><td>${d.supplierId?suppliers.find(s=>s.id===d.supplierId).name+"（"+d.supplierId+"）":'<span class="unm">未建档</span>'}</td></tr>
+      <tr><th>运单号</th><td>${d.waybill}</td><th>送货单号</th><td>${d.deliveryNo}</td></tr>
+      <tr><th>建议</th><td colspan="3" style="color:#0f766e"><b>${s.level}</b>　→　${s.pid?products.find(p=>p.id===s.pid).pn+" "+products.find(p=>p.id===s.pid).name:"（无）"}</td></tr></table>
+    <div style="margin-top:8px"><span class="hint">产品ID</span>
+      <select id="onePid">${products.map(p=>`<option value="${p.id}" ${p.id===s.pid?"selected":""}>${p.id} ${p.pn} ${p.name}</option>`).join("")}</select>
+      <span class="hint">采购单号</span><input type="text" id="onePo" value="${l.po||s.po||""}" style="width:160px"></div>`;
+  document.getElementById("mMatch").style.display="grid";
+}
+function doMatch(){
+  const {did,ln}=oneCtx, d=deliveries.find(x=>x.id===did), l=d.lines.find(x=>x.ln===ln);
+  const pid=document.getElementById("onePid").value, po=document.getElementById("onePo").value.trim();
+  if(!pid){alert("请选择产品ID");return;}
+  applyMatch(d,l,pid,po); closeModal("mMatch"); curTab="arrival"; render();
+}
+
+/* ---- 批量匹配弹窗 ---- */
+function openBatch(){
+  const rows=[];
+  deliveries.forEach(d=>d.lines.forEach(l=>{if(l.status!=="已匹配")rows.push({did:d.id,ln:l.ln,d,l});}));
+  if(!rows.length){alert("当前没有待匹配/需确认的明细行");return;}
+  document.getElementById("batchBody").innerHTML=`
+    <p class="hint">同一供应商、同一张送货单的多条明细，可<b>统一指定采购单</b>后逐行确认产品ID；已自动匹配的行可保留建议不改。</p>
+    <div style="margin:6px 0">
+      <span class="hint">统一采购单号</span><input type="text" id="batchPo" value="CG20261126MW0X" style="width:160px">
+      <span class="hint">统一供应商档案</span>
+      <select id="batchSup"><option value="">— 不修改 —</option>${suppliers.map(s=>`<option value="${s.id}">${s.id} ${s.name}</option>`).join("")}</select>
+      <button class="s g" onclick="fillBatch()">应用到下方全部空行</button>
+    </div>
+    <table><thead><tr><th style="width:30px"></th><th>送货单</th><th>行</th><th>供应商（凭证快照）</th><th>送货名称</th><th>数量</th><th>建议级别</th><th>产品ID（系统）</th><th>采购单号</th><th>状态</th></tr></thead>
+    <tbody>${rows.map((r,i)=>{const s=suggest(r.d,r.l);
+      return `<tr id="br_${i}"><td><input type="checkbox" id="bc_${i}" ${r.l.status!=="待匹配"?"":"checked"}></td>
+        <td>${r.did}</td><td>${r.l.ln}</td><td class="${r.d.supplierId?'':'unm'}">${r.d.supplierText}</td>
+        <td><b>${r.l.name}</b></td><td>${r.l.qty}${r.l.unit}</td>
+        <td><span class="lv">${s.level}</span></td>
+        <td><select id="bp_${i}">${products.map(p=>`<option value="${p.id}" ${p.id===s.pid?"selected":""}>${p.pn} ${p.name}</option>`).join("")}</select></td>
+        <td><input type="text" id="bpo_${i}" value="${r.l.po||s.po||""}" style="width:140px"></td>
+        <td>${r.l.status==="已匹配"?'<span class="ok">已匹配</span>':r.l.status==="需确认"?'<span class="wait">需确认</span>':'<span class="ng">待匹配</span>'}</td></tr>`;}).join("")}
+    </tbody></table>
+    <input type="hidden" id="batchRows" value="${rows.length}">
+    <input type="hidden" id="batchMeta" value='${JSON.stringify(rows.map(r=>({did:r.did,ln:r.l.ln})))}'>`;
+  document.getElementById("mBatch").style.display="grid";
+}
+function fillBatch(){
+  const n=+document.getElementById("batchRows").value, po=document.getElementById("batchPo").value;
+  for(let i=0;i<n;i++){const e=document.getElementById("bpo_"+i);if(e&&!e.value.trim())e.value=po;}
+  const sup=document.getElementById("batchSup").value;
+  if(sup) alert("Demo：已把选中行的供应商档案统一设为 "+sup+"（真实场景需二次确认来源）");
+}
+function doBatch(){
+  const n=+document.getElementById("batchRows").value, meta=JSON.parse(document.getElementById("batchMeta").value);
+  let cnt=0;
+  for(let i=0;i<n;i++){
+    if(!document.getElementById("bc_"+i).checked) continue;
+    const d=deliveries.find(x=>x.id===meta[i].did), l=d.lines.find(x=>x.ln===meta[i].ln);
+    const pid=document.getElementById("bp_"+i).value, po=document.getElementById("bpo_"+i).value.trim();
+    applyMatch(d,l,pid,po); cnt++;
+  }
+  closeModal("mBatch"); curTab="arrival"; render();
+  if(cnt) alert("已匹配 "+cnt+" 行，并自动生成 "+cnt+" 张 IQC 检验单（可在「检验单列表」查看）");
+}
+function closeModal(id){document.getElementById(id).style.display="none";}
+
+/* ========== 检验提交 ========== */
+function submit(){
+  const o=orders.find(x=>x.no===curNo);
+  const lines=planOf(o.p.cat).map(id=>{const it=items.find(i=>i.id===id);
+    const el=document.getElementById("v_"+it.id), ph=document.getElementById("p_"+it.id);
+    return{it,val:el?el.value:"",...judge(it,el?el.value:""),photoMiss:it.photo&&!(ph&&ph.files.length)};});
+  const miss=lines.filter(l=>l.photoMiss);
+  if(miss.length){alert("以下「必须拍照」项缺少照片，不允许提交：\n"+miss.map(l=>"· "+l.it.name).join("\n"));return;}
+  const bad=lines.filter(l=>l.ok===false).length;
+  o.lines=lines;o.bad=bad;o.ok=o.chk-bad;o.rate=(o.chk?(o.ok/o.chk*100).toFixed(1):0)+"%";
+  o.result=bad>0?"不合格":"合格";o.status=bad>0?"冻结待处理":"已放行";
+  if(bad>0){
+    excepts.unshift({no:"NCR-"+Date.now().toString().slice(-8),src:o.type,date:o.date,pn:o.p.pn,name:o.p.name,
+      orderNo:o.orderNo,qty:o.qty,chk:o.chk,bad:bad,rate:(o.chk?(bad/o.chk*100).toFixed(1):0)+"%",
+      desc:lines.filter(l=>l.ok===false).map(l=>l.it.name+"（实测 "+l.val+"，标准 "+l.it.std+"）").join("；"),
+      stage:o.type==="IQC"?"来料检验":"出货检验",owner:"叶燕蕊",act:"隔离",way:"待定",concl:"未决"});
+    document.getElementById("ncrBody").innerHTML=
+     `<table><tr><th>检验单号</th><td>${o.no}</td><th>结果</th><td><span class="ng">不合格</span></td></tr>
+      <tr><th>料号</th><td>${o.p.pn}</td><th>抽样/不良</th><td>${o.chk} / ${o.bad}</td></tr>
+      <tr><th>生成异常单</th><td colspan="3" style="color:#dc2626"><b>${excepts[0].no}</b>（${excepts[0].stage}）</td></tr>
+      <tr><th>异常描述</th><td colspan="3">${excepts[0].desc}</td></tr></table>`;
+    document.getElementById("mNcr").style.display="grid";
+  }
+  curTab="list"; render();
+}
+function fillBad(){setTimeout(()=>{const els=document.querySelectorAll("#detail [id^=v_]");
+  els.forEach((e,i)=>e.value=i===2?"10.31":"OK");els.forEach(e=>e.oninput&&e.oninput());},30);}
+function live(id){const it=items.find(i=>i.id===id),el=document.getElementById("v_"+id),r=document.getElementById("r_"+id);
+  const x=judge(it,el.value);r.innerHTML=x.msg?`<span class="${x.ok?"ok":"ng"}">${x.msg}</span>`:"";}
+function stTag(s){return s==="已匹配"?'<span class="ok">已匹配</span>':(s==="需确认"||s==="部分匹配")?'<span class="wait">'+s+'</span>':'<span class="ng">待匹配</span>';}
+
+/* ========== 渲染 ========== */
+let curTab="arrival", curType="IQC", curNo=null, openDn={};
+function render(){
+  const role=document.getElementById("role").value;
+  const tabs=[["arrival","⓪ 送货单登记（待匹配池）"],["exec","① 检验单列表（"+(curType==="IQC"?"IQC 入库":"OQC 出库")+"）"],
+              ["cfg","② 分类与方案配置"],["list","③ 异常台账（图5）"]];
+  document.getElementById("tabs").innerHTML=tabs.map(t=>`<div class="${curTab===t[0]?"on":""}" onclick="curTab='${t[0]}';render()">${t[1]}</div>`).join("")
+   +`<div style="margin-left:auto;padding:6px 8px" class="hint">${curTab==="exec"&&curType==="IQC"
+      ?"<button class='g s' onclick=\"curType='OQC';curNo=null;render()\">切到 OQC 出库</button>"
+      :curTab==="exec"?"<button onclick=\"curType='IQC';curNo=null;render()\">切到 IQC 入库</button>":""}</div>`;
+  const app=document.getElementById("app");
+
+  /* ⓪ 送货单登记：主子结构 */
+  if(curTab==="arrival"){
+    const all=deliveries.flatMap(d=>d.lines);
+    const pend=all.filter(l=>l.status!=="已匹配").length;
+    app.innerHTML=`
+    <div class="bar">
+      ${role==="仓库人员"||role==="质检主管"?`<button onclick="alert('Demo：新增送货单弹窗——头：供应商/运单号/送货单号/送货单照片；行：送货名称+数量（可加多行）')">＋ 送货单登记</button>`:""}
+      <button class="g" onclick="alert('Demo：导出')">导出</button>
+      <span style="width:10px"></span><span class="hint">状态</span>
+      <select onchange="alert('Demo：筛选')"><option>全部</option><option>待匹配</option><option>部分匹配</option><option>已匹配</option></select>
+      <span style="flex:1"></span>
+      <span class="hint">待匹配明细 <b style="color:#dc2626">${pend}</b> 行　｜　仓库只填头+行名称数量，采购补产品ID与采购单</span>
+      ${role==="采购人员"||role==="质检主管"?`<button class="s" onclick="openBatch()">🔗 批量匹配</button>`:""}
+    </div>
+    <div class="wrap"><table><thead><tr>
+      <th>送货单号</th><th>到货日期</th><th>供应商（凭证快照）</th><th>供应商档案</th><th>运单号</th><th>送货单照片</th>
+      <th>行</th><th>送货产品名称</th><th>数量</th><th>产品ID</th><th>规格料号</th><th>采购单号</th><th>匹配级别</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody>${deliveries.map(d=>{
+        const sup=d.supplierId?suppliers.find(s=>s.id===d.supplierId).name+"（"+d.supplierId+"）":'<span class="unm">未建档</span>';
+        const rows=d.lines.map((l,i)=>{
+          const p=products.find(x=>x.id===l.pid);
+          return `<tr class="sub" style="${i===0?'border-top:2px solid #cbd5e1':''}">
+            ${i===0?`<td rowspan="${d.lines.length}" class="link" onclick="openDn['${d.id}']=!openDn['${d.id}'];render()">${d.deliveryNo}　${openDn[d.id]?'▾':'▸'}</td>
+              <td rowspan="${d.lines.length}">${d.date}</td>
+              <td rowspan="${d.lines.length}" class="${d.supplierId?'':'unm'}">${d.supplierText}</td>
+              <td rowspan="${d.lines.length}">${sup}</td>
+              <td rowspan="${d.lines.length}">${d.waybill}</td>
+              <td rowspan="${d.lines.length}">${d.photo?'📎 已上传':'—'}</td>`:""}
+            <td>${l.ln}</td><td><b>${l.name}</b></td><td>${l.qty}${l.unit}</td>
+            <td>${p?p.id:'<span class="unm">—</span>'}</td><td>${p?p.pn:'<span class="unm">—</span>'}</td>
+            <td>${l.po||'<span class="unm">—</span>'}</td><td><span class="lv">${l.level||'—'}</span></td>
+            <td>${stTag(l.status)}</td>
+            <td>${l.status==="已匹配"?'<button class="s g" onclick="alert(\'Demo：跳转检验单\')">检验单</button>'
+                 :(role==="采购人员"||role==="质检主管"?`<button class="s" onclick="openMatch('${d.id}',${l.ln})">匹配</button>`:'<span class="hint">待采购</span>')}</td></tr>`;
+        }).join("");
+        return rows;
+      }).join("")}
+      </tbody></table></div>
+    <div class="hint" style="margin-top:6px">一张送货单可含多个料号（主子结构）；供应商档案来自外部主数据，凭证快照与档案并存；匹配完成前不入库、不结算、不领用。</div>`;
+  }
+
+  /* ① 检验单列表 */
+  else if(curTab==="exec"){
+    const list=orders.filter(o=>o.type===curType);
+    app.innerHTML=`
+    <div class="bar">
+      <button onclick="alert('Demo：新增报检/出库检')">＋ 新增${curType==="IQC"?"报检单":"出库检"}</button>
+      <button class="g" onclick="alert('Demo：导出 Excel')">导出</button>
+      <span style="width:10px"></span><span class="hint">检验结果</span>
+      <select onchange="alert('Demo：筛选')"><option>全部</option><option>待检验</option><option>合格</option><option>不合格</option></select>
+      <span class="hint">料号</span><input type="text" placeholder="输入料号"><span class="hint">日期</span><input type="date" value="2026-12-09">
+      <span style="flex:1"></span><span class="hint">由到货匹配自动生成，也可手工报检</span>
+    </div>
+    <div class="wrap"><table><thead><tr><th>检验单号</th><th>${curType==="IQC"?"来料日期":"出库日期"}</th><th>供应商/客户</th><th>料号</th><th>产品描述</th>
+      <th>${curType==="IQC"?"送货单号":"销售订单号"}</th><th>采购人员</th><th>检验人员</th><th>检验项目</th>
+      <th>来料数</th><th>抽检数</th><th>合格数</th><th>良率</th><th>检验结果</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody>${list.map(o=>`<tr style="${curNo===o.no?"background:#e6f4ef":""}">
+        <td class="link" onclick="curNo='${o.no}';render()">${o.no}</td><td>${o.date}</td>
+        <td>${o.p.cat==="C4"?"宏泰":"国达"}</td><td>${o.p.pn}</td><td>${o.p.name}</td><td>${o.orderNo}</td>
+        <td>${o.p.cat==="C4"?"王伟":"李强"}</td><td>${o.lines?o.person+"（已检）":"待分配"}</td>
+        <td>${o.project.map(x=>`<span class="tag">${x}</span>`).join("")}</td><td>${o.qty}</td><td>${o.chk}</td>
+        <td>${o.lines?o.ok:"—"}</td><td>${o.lines?o.rate:"—"}</td>
+        <td>${o.lines?`<span class="${o.result==="合格"?"ok":"ng"}">${o.result}</span>`:'<span class="wait">待检验</span>'}</td>
+        <td>${o.status}</td><td><button class="s" onclick="curNo='${o.no}';render()">${o.lines?"查看":"检验"}</button></td></tr>`).join("")}
+      </tbody></table></div>
+    ${curNo&&orders.find(o=>o.no===curNo)?detail(orders.find(o=>o.no===curNo),role):""}`;
+  }
+
+  /* ② 配置 */
+  else if(curTab==="cfg"){
+    app.innerHTML=`
+    <div class="bar"><button onclick="alert('Demo：添加检查项')">＋ 添加检查项</button><span class="hint">按住拖动可调整顺序</span></div>
+    <div class="card"><b>产品分类 — 方案绑定</b>
+      <table style="margin-top:6px"><thead><tr><th>分类</th><th>绑定检验项</th><th>方案来源</th><th>启用场景</th><th>操作</th></tr></thead>
+      <tbody>${categories.map(c=>`<tr><td>${c.name}</td>
+        <td>${(c.plan||planOf(c.id)).map(i=>`<span class="tag">${items.find(x=>x.id===i).name}</span>`).join("")||"—"}</td>
+        <td>${c.plan?"显式绑定":c.parent?"继承「连接器」":"未配置"}</td><td>IQC ✅ OQC ✅</td>
+        <td><button class="s g" onclick="alert('Demo：右侧抽屉编辑（图6）')">配置</button></td></tr>`).join("")}</tbody></table></div>
+    <div class="card"><b>检验项目清单（图7 五分组）</b>
+      ${groups.map((g,gi)=>`<div class="grp" style="padding:6px 0">▸ ${g} <button class="s g" onclick="alert('Demo：添加检查点')">添加检查点</button></div>
+        <table><thead><tr><th>编码</th><th>检验项</th><th>方式</td><th>判定标准</th><th>必须评论</th><th>必须评分</th><th>必须拍照</th><th>操作</th></tr></thead>
+        <tbody>${items.filter(i=>i.g===gi).map(i=>`<tr><td>${i.id}</td><td>${i.name}</td><td>${i.way}</td><td>${i.std}</td>
+          <td>☐</td><td>☐</td><td><input type="checkbox" ${i.photo?"checked":""} onclick="event.preventDefault()"></td>
+          <td><button class="s g" onclick="alert('Demo：编辑「${i.name}」')">编辑</button></td></tr>`).join("")}</tbody></table>`).join("")}
+    </div>`;
+  }
+
+  /* ③ 异常台账 */
+  else{
+    app.innerHTML=`
+    <div class="bar"><button onclick="alert('Demo：应全部由系统生成')">＋ 新增异常</button>
+      <button class="g" onclick="alert('Demo：导出 NCR 月报')">导出</button><span style="flex:1"></span>
+      <span class="hint">来源 IQC/OQC 自动生成</span></div>
+    <div class="wrap"><table><thead><tr><th>异常单号</th><th>来源</th><th>日期</th><th>品名</th><th>料号</th><th>订单编号</th>
+      <th>订单数</th><th>检验数</th><th>异常数</th><th>不良率</th><th>异常情况描述</th><th>发生阶段</th><th>异常属性</th>
+      <th>责任人</th><th>处理措施</th><th>处理方式</th><th>处理结论</th><th>检查人</th></tr></thead>
+      <tbody>${excepts.length?excepts.map(e=>`<tr><td>${e.no}</td><td>${e.src}</td><td>${e.date}</td><td>${e.name}</td><td>${e.pn}</td>
+        <td>${e.orderNo}</td><td>${e.qty}</td><td>${e.chk}</td><td style="color:#dc2626">${e.bad}</td>
+        <td style="color:#dc2626;font-weight:600">${e.rate}</td><td style="white-space:normal;min-width:200px">${e.desc}</td>
+        <td>${e.stage}</td><td>${e.desc.split("（")[0]}</td><td>${e.desc.split("（")[0]}</td><td>${e.owner}</td>
+        <td>${e.act}</td><td><span class="wait">${e.way}</span></td><td><span class="ng">${e.concl}</span></td><td>覃佳美</td></tr>`).join("")
+        :`<tr><td colspan="18" style="text-align:center;color:#94a3b8;padding:26px">暂无数据 —— 到「检验单列表」录一条不合格，此处自动生成</td></tr>`}</tbody></table></div>`;
+  }
+}
+function detail(o,role){
+  return `<div class="card" id="detail" style="margin-top:12px">
+    <div style="display:flex;align-items:center"><b>检验项明细 · ${o.no}（${o.p.pn} ${o.p.name}）</b>
+      <span class="hint" style="margin-left:12px">检验员：${o.person}　项目：</span>${o.project.map(x=>`<span class="tag">${x}</span>`).join("")}
+      <span style="flex:1"></span><span class="hint">「必须拍照」项缺图将阻断提交</span></div>
+    <table style="margin-top:8px"><thead><tr><th>分组</th><th>检验项</th><th>方式</th><th>判定标准</th><th>实测值 / 判定</th><th>照片</th></tr></thead>
+    <tbody>${planOf(o.p.cat).map(id=>{const it=items.find(i=>i.id===id);
+      return `<tr><td>${groups[it.g]}</td><td>${it.name}</td><td>${it.way}</td><td>${it.std}</td>
+        <td>${it.type==="bool"?`<select id="v_${it.id}" oninput="live('${it.id}')"><option value="">--</option><option>OK</option><option>NC</option><option>NG</option></select>`
+          :`<input id="v_${it.id}" style="width:80px" placeholder="${it.min}~${it.max}" oninput="live('${it.id}')">`}<span id="r_${it.id}"></span></td>
+        <td>${it.photo?`<input type="file" id="p_${it.id}" capture="camera">`:"—"}</td></tr>`}).join("")}</tbody></table>
+    <p style="margin-top:9px">${(role==="质检员"||role==="质检主管")?`<button onclick="submit()">提交检验（自动判定）</button>
+      <button class="g" onclick="fillBad()">▶ 演示「不合格」场景</button>`:'<span class="hint">当前角色仅可查看，无权提交判定。</span>'}</p></div>`;
+}
+render();
+</script></body></html>

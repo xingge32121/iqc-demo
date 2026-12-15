@@ -1,0 +1,348 @@
+<script setup>
+import { computed, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
+import { useDemo } from '../../store/demo.js'
+import ProductThumb from '../../components/ProductThumb.vue'
+
+const d = useDemo()
+const route = useRoute()
+const router = useRouter()
+const keyword = ref('')
+const status = ref('全部')
+const showCreate = ref(false)
+const creating = reactive({ supplierCode: '', productCode: '', qty: 100, price: 10, taxRate: 13 })
+const syncing = ref(false)
+
+/* 订单行汇总：price 是含税单价 */
+function enrich (po) {
+  const qty = po.lines.reduce((n, l) => n + l.qty, 0)
+  const arrived = po.lines.reduce((n, l) => n + (l.arrivedQty || 0), 0)
+  const amount = po.lines.reduce((n, l) => n + l.qty * l.price, 0)
+  const amountExcl = po.lines.reduce((n, l) => n + l.qty * l.price / (1 + (l.taxRate ?? 13) / 100), 0)
+  const sup = d.suppliersByCode[po.supplierCode] || {}
+  return {
+    ...po, qty, arrived, remain: qty - arrived, amount, amountExcl, taxAmount: amount - amountExcl,
+    supplierName: sup.name || po.supplierCode
+  }
+}
+
+const rows = computed(() => {
+  return d.purchaseOrders.map(enrich).filter(r => {
+    const kw = keyword.value.trim()
+    const okKw = !kw || r.no.includes(kw) || r.supplierName.includes(kw)
+    const okSt = status.value === '全部' || r.status === status.value
+    return okKw && okSt
+  })
+})
+
+/* 有 /:no 就是详情页，刷新、深链都能打开 */
+const detail = computed(() => {
+  const no = route.params.no
+  if (!no) return null
+  const po = d.purchaseOrders.find(p => p.no === no)
+  return po ? enrich(po) : null
+})
+
+const relatedDeliveries = computed(() => {
+  if (!detail.value) return []
+  return d.deliveries.filter(dv => dv.lines.some(l => l.poNo === detail.value.no))
+})
+
+/* 到货 / 检验 / 入库链路：按订单行把每段到货展开 */
+const arrivalSegments = computed(() => {
+  if (!detail.value) return []
+  const out = []
+  d.deliveries.forEach(dv => (dv.lines || []).forEach(l => {
+    const segs = (l.splits && l.splits.length)
+      ? l.splits
+      : (l.poNo ? [{ poNo: l.poNo, poLineNo: l.poLineNo, qty: l.qty, iqcNo: '' }] : [])
+    segs.forEach(s => {
+      if (s.poNo !== detail.value.no) return
+      const iqc = d.iqcOrders.find(o => o.no === s.iqcNo) ||
+        d.iqcOrders.find(o => o.arrivalNo === dv.no && o.lineNo === l.ln) || null
+      const stocked = d.stocks.filter(st => st.iqcNo === (iqc ? iqc.no : '')).reduce((n, st) => n + (+st.qty || 0), 0)
+      const poLine = detail.value.lines.find(x => x.ln === s.poLineNo)
+      const price = poLine ? poLine.price : (l.price || 0)
+      out.push({
+        key: [dv.no, l.ln, s.poNo, s.poLineNo].join('#'),
+        poLineNo: s.poLineNo,
+        deliveryNo: dv.no,
+        date: dv.date,
+        lot: l.lot || '',
+        qty: +s.qty || 0,
+        amount: +((+s.qty || 0) * price).toFixed(2),
+        iqcNo: iqc ? iqc.no : '',
+        iqcStatus: iqc ? iqc.status : '未开检',
+        stocked
+      })
+    })
+  }))
+  return out.sort((a, b) => a.poLineNo - b.poLineNo || String(a.date).localeCompare(String(b.date)))
+})
+const stockedTotal = computed(() => arrivalSegments.value.reduce((n, s) => n + s.stocked, 0))
+const segmentsOfLine = (ln) => arrivalSegments.value.filter(s => s.poLineNo === ln)
+const stockedOfLine = (ln) => segmentsOfLine(ln).reduce((n, s) => n + s.stocked, 0)
+const statusB = s => ({ 待检: 'b-warn', 已放行: 'b-ok', 已入库: 'b-info', 让步放行: 'b-info', 冻结待处理: 'b-ng', 已退货: 'b-gray' }[s] || 'b-gray')
+
+function open (row) {
+  router.push('/purchase/orders/' + row.no)
+}
+function back () {
+  router.push('/purchase/orders')
+}
+
+async function sync () {
+  syncing.value = true
+  await d.syncMaster()
+  syncing.value = false
+  ElMessage.success('已从 ERP 同步采购订单与主数据')
+}
+
+function create () {
+  if (!creating.supplierCode || !creating.productCode) return ElMessage.warning('请选择供应商与料号')
+  const max = d.purchaseOrders.reduce((m, p) => Math.max(m, +p.no.replace(/\D/g, '').slice(-4)), 0)
+  d.purchaseOrders.unshift({
+    no: 'PO261209' + String(max + 1).padStart(4, '0'),
+    org: '仁昊伟业', date: '2026-12-09 09:20:00', supplierCode: creating.supplierCode,
+    payType: '月结', currency: '人民币', creator: 'admin002', buyer: d.currentUser, follower: '王小明',
+    status: '待收货', expectDate: '2026-12-12',
+    lines: [{ ln: 1, productCode: creating.productCode, qty: +creating.qty, price: +creating.price, taxRate: +creating.taxRate || 13, arrivedQty: 0 }]
+  })
+  showCreate.value = false
+  ElMessage.success('采购订单已创建，等待到货')
+}
+
+const money = n => (n || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+</script>
+
+<template>
+  <div class="page-head">
+    <h2>采购订单</h2>
+    <span class="desc">{{ detail ? detail.no : '来自 ERP · 到货匹配要对着这张单收货' }}</span>
+    <span class="spacer" />
+    <template v-if="detail">
+      <el-button size="small" @click="back">← 返回列表</el-button>
+    </template>
+    <template v-else-if="!route.params.no">
+      <el-input v-model="keyword" placeholder="单据编号 / 供应商" size="small" style="width:200px" clearable>
+        <template #prefix><el-icon><Search /></el-icon></template>
+      </el-input>
+      <el-select v-model="status" size="small" style="width:110px">
+        <el-option v-for="s in ['全部', '待收货', '已到货']" :key="s" :label="s" :value="s" />
+      </el-select>
+      <el-button size="small" :loading="syncing" @click="sync"><el-icon><Refresh /></el-icon> 同步 ERP</el-button>
+      <el-button size="small" type="primary" :disabled="!d.can('po.create')" @click="showCreate = true">
+        <el-icon><Plus /></el-icon> 新建采购订单
+      </el-button>
+    </template>
+  </div>
+
+  <template v-if="!detail && !route.params.no">
+  <div class="panel">
+    <div class="panel-b flush">
+      <el-table :data="rows" size="small" @row-click="open" style="cursor:pointer">
+        <el-table-column type="index" label="序号" width="52" />
+        <el-table-column prop="no" label="单据编号" width="140">
+          <template #default="{ row }"><span class="mono link">{{ row.no }}</span></template>
+        </el-table-column>
+        <el-table-column prop="org" label="业务组织" width="86" />
+        <el-table-column prop="date" label="单据日期" width="140" />
+        <el-table-column label="供应商名称" min-width="200">
+          <template #default="{ row }">
+            {{ row.supplierName }}
+            <span v-if="row.supplierCode === 'GYS261127001'" class="chip" style="margin-left:4px">战略</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="payType" label="付款方式" width="86" />
+        <el-table-column prop="buyer" label="采购员" width="70" />
+        <el-table-column prop="follower" label="跟单" width="70" />
+        <el-table-column prop="qty" label="采购量" width="72" align="right" />
+        <el-table-column label="价税合计" width="104" align="right">
+          <template #default="{ row }">¥{{ money(row.amount) }}</template>
+        </el-table-column>
+        <el-table-column prop="currency" label="币种" width="62" />
+        <el-table-column label="未到数量" width="80" align="right">
+          <template #default="{ row }">
+            <span :class="row.remain ? 'warn-txt' : 'muted2'">{{ row.remain }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="未税合计" width="104" align="right">
+          <template #default="{ row }">¥{{ money(row.amountExcl) }}</template>
+        </el-table-column>
+        <el-table-column prop="expectDate" label="预计到货" width="98" />
+        <el-table-column prop="creator" label="创建人" width="82" />
+        <el-table-column label="单据状态" width="86">
+          <template #default="{ row }">
+            <span class="b" :class="row.status === '已到货' ? 'b-ok' : 'b-warn'">{{ row.status }}</span>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+  </div>
+
+  <div class="tiny muted2" style="margin-top:-4px">
+    一箱货可能对应多张采购订单行；到货匹配时逐行挂到 PO 行上，收货数量回写「已到货」，未到数量自动扣减。
+  </div>
+  </template>
+
+  <!-- 订单详情（独立页面，刷新/深链都能打开） -->
+  <template v-if="detail">
+    <div class="panel">
+      <div class="panel-h">
+        <b>采购订单 {{ detail.no }}</b>
+        <span class="chip">{{ detail.supplierName }}</span>
+        <span class="spacer" />
+        <span class="b" :class="detail.status === '已到货' ? 'b-ok' : 'b-warn'">{{ detail.status }}</span>
+      </div>
+      <div class="panel-b">
+      <el-descriptions :column="3" border size="small">
+        <el-descriptions-item label="供应商" :span="2">{{ detail.supplierName }}</el-descriptions-item>
+        <el-descriptions-item label="状态">
+          <span class="b" :class="detail.status === '已到货' ? 'b-ok' : 'b-warn'">{{ detail.status }}</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="业务组织">{{ detail.org }}</el-descriptions-item>
+        <el-descriptions-item label="单据日期">{{ detail.date }}</el-descriptions-item>
+        <el-descriptions-item label="付款方式">{{ detail.payType }}</el-descriptions-item>
+        <el-descriptions-item label="预计到货">{{ detail.expectDate }}</el-descriptions-item>
+        <el-descriptions-item label="创建人">{{ detail.creator }}</el-descriptions-item>
+        <el-descriptions-item label="采购员">{{ detail.buyer || '李强' }}</el-descriptions-item>
+        <el-descriptions-item label="采购跟单">{{ detail.follower || '王小明' }}</el-descriptions-item>
+        <el-descriptions-item label="价税合计">¥{{ money(detail.amount) }}</el-descriptions-item>
+        <el-descriptions-item label="未税合计">¥{{ money(detail.amountExcl) }}</el-descriptions-item>
+        <el-descriptions-item label="税额">¥{{ money(detail.taxAmount) }}</el-descriptions-item>
+        <el-descriptions-item label="累计到货">{{ detail.arrived }} / {{ detail.qty }}</el-descriptions-item>
+        <el-descriptions-item label="合格入库">{{ stockedTotal }}</el-descriptions-item>
+      </el-descriptions>
+
+      <div style="margin:14px 0 8px;font-weight:600">订单明细</div>
+      <el-table :data="detail.lines" size="small" border>
+        <el-table-column type="expand" width="36">
+          <template #default="{ row }">
+            <div style="padding:6px 10px 10px 46px">
+              <div class="tiny muted2" style="margin-bottom:4px">按批次到货 / 检验 / 入库</div>
+              <el-table :data="segmentsOfLine(row.ln)" size="small">
+                <el-table-column label="批次 LOT" width="104">
+                  <template #default="{ row: s }"><span class="mono tiny">{{ s.lot || '—' }}</span></template>
+                </el-table-column>
+                <el-table-column label="收货单号" width="130">
+                  <template #default="{ row: s }"><span class="mono tiny">{{ s.deliveryNo }}</span></template>
+                </el-table-column>
+                <el-table-column prop="date" label="到货日期" width="96" />
+                <el-table-column prop="qty" label="本批数量" width="80" align="right" />
+                <el-table-column label="本批金额" width="96" align="right">
+                  <template #default="{ row: s }">¥{{ money(s.amount) }}</template>
+                </el-table-column>
+                <el-table-column label="检验单号" width="132">
+                  <template #default="{ row: s }"><span class="mono tiny">{{ s.iqcNo || '—' }}</span></template>
+                </el-table-column>
+                <el-table-column label="检验状态" width="92">
+                  <template #default="{ row: s }"><span class="b" :class="statusB(s.iqcStatus)">{{ s.iqcStatus }}</span></template>
+                </el-table-column>
+                <el-table-column prop="stocked" label="本批合格入库" width="100" align="right" />
+                <template #empty><div class="center muted" style="padding:10px">该订单行还没有到货记录</div></template>
+              </el-table>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="图片" width="54" align="center">
+          <template #default="{ row }">
+            <ProductThumb :code="row.productCode" :src="(d.productsByCode[row.productCode] || {}).image" :size="28" />
+          </template>
+        </el-table-column>
+        <el-table-column prop="ln" label="#" width="42" />
+        <el-table-column label="料号" width="150">
+          <template #default="{ row }"><span class="mono">{{ row.productCode }}</span></template>
+        </el-table-column>
+        <el-table-column label="产品名称" min-width="240">
+          <template #default="{ row }">{{ (d.productsByCode[row.productCode] || {}).name }}</template>
+        </el-table-column>
+        <el-table-column prop="qty" label="数量" width="70" align="right" />
+        <el-table-column label="单位" width="52">
+          <template #default="{ row }">{{ (d.productsByCode[row.productCode] || {}).unit || '个' }}</template>
+        </el-table-column>
+        <el-table-column label="已到货" width="76" align="right">
+          <template #default="{ row }">
+            <span :class="row.arrivedQty >= row.qty ? 'ok-txt' : 'warn-txt'">{{ row.arrivedQty || 0 }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="已入库" width="70" align="right">
+          <template #default="{ row }">{{ stockedOfLine(row.ln) }}</template>
+        </el-table-column>
+        <el-table-column label="批次" width="62" align="center">
+          <template #default="{ row }">
+            <span v-if="segmentsOfLine(row.ln).length" class="b b-info">{{ segmentsOfLine(row.ln).length }} 批</span>
+            <span v-else class="muted2 tiny">—</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="未到" width="62" align="right">
+          <template #default="{ row }">{{ row.qty - (row.arrivedQty || 0) }}</template>
+        </el-table-column>
+        <el-table-column label="税率" width="58" align="right">
+          <template #default="{ row }">{{ row.taxRate ?? 13 }}%</template>
+        </el-table-column>
+        <el-table-column label="未税价" width="76" align="right">
+          <template #default="{ row }">¥{{ (row.price / (1 + (row.taxRate ?? 13) / 100)).toFixed(2) }}</template>
+        </el-table-column>
+        <el-table-column label="含税价" width="76" align="right">
+          <template #default="{ row }">¥{{ row.price.toFixed(2) }}</template>
+        </el-table-column>
+        <el-table-column label="价税合计" width="96" align="right">
+          <template #default="{ row }">¥{{ money(row.qty * row.price) }}</template>
+        </el-table-column>
+      </el-table>
+
+      <div style="margin:14px 0 8px;font-weight:600">关联送货单</div>
+      <el-table :data="relatedDeliveries" size="small" border>
+        <el-table-column prop="no" label="收货单号" width="140">
+          <template #default="{ row }"><span class="mono">{{ row.no }}</span></template>
+        </el-table-column>
+        <el-table-column prop="date" label="到货日期" width="100" />
+        <el-table-column prop="supplierNoteNo" label="供应商单号" width="130">
+          <template #default="{ row }">{{ row.supplierNoteNo || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <span class="b" :class="row.status === '已匹配' ? 'b-ok' : 'b-warn'">{{ row.status }}</span>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <div class="center muted" style="padding:16px">还没有送货单挂到这张订单</div>
+        </template>
+      </el-table>
+      </div>
+    </div>
+  </template>
+  <div v-else-if="route.params.no" class="panel">
+    <div class="panel-b center muted">找不到采购订单 {{ route.params.no }}，<span class="link" @click="back">返回列表</span></div>
+  </div>
+
+  <!-- 新建订单 -->
+  <el-dialog v-model="showCreate" title="新建采购订单" width="520px">
+    <el-form label-width="86px">
+      <el-form-item label="供应商">
+        <el-select v-model="creating.supplierCode" filterable placeholder="选择供应商" style="width:100%">
+          <el-option v-for="s in d.suppliers" :key="s.code" :label="`${s.name}（${s.code}）`" :value="s.code" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="料号">
+        <el-select v-model="creating.productCode" filterable placeholder="选择料号" style="width:100%">
+          <el-option v-for="p in d.products" :key="p.code" :label="`${p.code} ${p.name}`" :value="p.code" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="数量">
+        <el-input-number v-model="creating.qty" :min="1" :step="100" style="width:160px" />
+      </el-form-item>
+      <el-form-item label="含税单价">
+        <el-input-number v-model="creating.price" :min="0.01" :precision="2" :step="0.5" style="width:160px" />
+      </el-form-item>
+      <el-form-item label="税率 %">
+        <el-input-number v-model="creating.taxRate" :min="0" :max="100" :step="1" style="width:160px" />
+      </el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button @click="showCreate = false">取消</el-button>
+      <el-button type="primary" @click="create">创建</el-button>
+    </template>
+  </el-dialog>
+</template>
