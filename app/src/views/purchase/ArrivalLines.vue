@@ -127,8 +127,8 @@ function onMatched (res) {
     : `已匹配并生成检验单 ${list[0].no}`)
 }
 function goInspect (r) {
-  const o = r.iqcList[0]
-  if (o) router.push('/iqc/inspect/' + o.no)
+  /* 与到货主表一致：先进 IQC 列表，由列表统一开检 */
+  router.push('/iqc/list')
 }
 function openDelivery (r) {
   router.push({ path: '/purchase/match', query: { no: r.delivery.no } })
@@ -294,8 +294,12 @@ function handleException (r) {
             </template>
             <template v-else-if="isSupplier(row.delivery)">
               <el-button v-if="row.line.matchStatus !== '已匹配'" size="small" type="primary" plain @click="openMatch(row)">匹配</el-button>
-              <el-button v-else-if="row.iqcList[0] && row.iqcList[0].status === '待检'" size="small" type="success" plain @click="goInspect(row)">去检验</el-button>
-              <el-button v-else-if="row.iqcList[0]" size="small" @click="goInspect(row)">查看</el-button>
+              <template v-else-if="d.can('iqc.inspect')">
+                <el-button v-if="row.iqcList[0] && row.iqcList[0].status === '待检'" size="small" type="success" plain @click="goInspect(row)">去检验</el-button>
+                <el-button v-else-if="row.iqcList[0]" size="small" @click="goInspect(row)">查看</el-button>
+                <span v-else class="muted2 tiny">—</span>
+              </template>
+              <span v-else class="b" :class="stateCls(stateOf(row))">{{ stateOf(row) }}</span>
             </template>
             <span v-else class="muted2 tiny">无需匹配</span>
           </template>
