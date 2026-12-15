@@ -125,6 +125,11 @@ function loadOrder () {
   Object.keys(vals).forEach(k => delete vals[k])
   if (!order.value) return
   const o = order.value
+  /* 手机端首次打开待检单：沿用列表的开检口径补检验员，避免待分配带进异常单 */
+  if (editable.value && o.status === '待检' && (!o.inspector || o.inspector === '待分配')) {
+    const name = d.suggestInspector(o.no)
+    if (name) d.assignInspector(o.no, name)
+  }
   const draftVals = (o.draft && o.draft.values) || {}
   const doneMap = {}
   ;(o.items || []).forEach(i => { doneMap[i.code] = i })

@@ -38,7 +38,6 @@ const showErr = ref(false)
 const lineDialog = ref(false)
 const lineIndex = ref(0)
 const lineDraft = ref(null)
-const lineCur = computed(() => form.lines[lineIndex.value] || null)
 function openLine (i) {
   lineIndex.value = i
   lineDraft.value = JSON.parse(JSON.stringify(form.lines[i]))
@@ -46,6 +45,10 @@ function openLine (i) {
 }
 function saveLine () {
   if (lineDraft.value) {
+    if (!(lineDraft.value.rawName || '').trim()) {
+      ElMessage.warning('品名必填')
+      return
+    }
     /* 有分箱明细时，件数和实收数量以分组合计为准 */
     applyGroups(lineDraft.value)
     Object.assign(form.lines[lineIndex.value], lineDraft.value)
@@ -62,7 +65,6 @@ watch(
 /* 收起时提示这一行还填了哪些次要字段 */
 function extraHint (l) {
   const s = []
-  if (l.spec) s.push('料号')
   if (l.sentQty && l.sentQty !== l.qty) s.push('送 ' + l.sentQty + (l.abnormal === '无' ? ' → 缺数' : ''))
   if (l.packing && l.packing !== '纸箱') s.push(l.packing)
   if ((l.pkgCount || 1) > 1 || (l.pkgUnit && l.pkgUnit !== '箱')) s.push((l.pkgCount || 1) + (l.pkgUnit || '箱'))
@@ -108,8 +110,8 @@ const partyLabel = computed(() => ({
   供应商送货: '供应商', 客户退货: '客户名称', 其他物料: '来料单位', 待确认: '往来单位'
 }[form.sourceType] || '供应商'))
 const docLabel = '送货单号'
-const PKG_UNITS = ['箱', '袋', '卷', '托', '桶']
-const PKG_UNIT_OF = { 纸箱: '箱', 木箱: '箱', 编织袋: '袋', 托盘: '托' }
+const PKG_UNITS = ['箱', '盒', '袋', '卷']
+const PKG_UNIT_OF = { 纸箱: '箱', 纸盒: '盒', PE袋: '袋', 编带卷盘: '卷', 吸塑盒: '盒' }
 /* 换包装方式时给一个默认包装单位，用户仍可手动改 */
 function onPacking (l) {
   l.pkgUnit = PKG_UNIT_OF[l.packing] || '箱'
@@ -142,7 +144,7 @@ function clearGroups (l) {
 }
 const SITES = ['东莞仓', '武汉仓']
 const PACK_STATUS = ['正常', '破损', '受潮', '污染', '挤压', '其他']
-const PACKINGS = ['纸箱', '木箱', '编织袋', '托盘']
+const PACKINGS = ['纸箱', '纸盒', 'PE袋', '编带卷盘', '吸塑盒']
 const ABNORMALS = ['无', '缺数', '破损', '受潮', '污染', '挤压', '其他']
 
 /* 异常行数：有异常说明的行会进异常区，生成收货异常单 */
@@ -695,7 +697,7 @@ function perPackageOf (l) {
   <!-- PAD 明细详情弹窗：列表只做摘要，点「详情」在这里填 -->
   <el-dialog
     v-model="lineDialog"
-    :title="lineCur ? `第 ${lineIndex + 1} 行 · ${lineCur.rawName || '新明细'}` : '明细'"
+    :title="lineDraft ? `第 ${lineIndex + 1} 行 · ${lineDraft.rawName || '新明细'}` : '明细'"
     :width="padMode === 'pc' ? '560px' : '360px'"
     append-to-body
     :class="padMode === 'pc' ? 'arrival-dlg dlg-pc' : 'arrival-dlg'"
@@ -705,6 +707,12 @@ function perPackageOf (l) {
         <span class="pl-lb" style="margin:0">批次 LOT</span>
         <span class="mono">{{ lineDraft.lot || '提交后自动生成' }}</span>
         <span v-if="lineDraft.abnormal !== '无'" class="warn-txt">→ 异常区</span>
+      </div>
+      <div class="dlg-grid">
+        <label class="pl-f">
+          <span class="pl-lb">品名（必填）</span>
+          <el-input v-model="lineDraft.rawName" size="small" placeholder="品名照抄送货单" />
+        </label>
       </div>
       <div class="dlg-grid">
         <label class="pl-f">

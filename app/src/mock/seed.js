@@ -188,7 +188,7 @@ const deliveries = [
     supplierNoteNo: '', contact: '周慧', phone: '13700003333', buyerOrg: '仁昊伟业',
     addr: '东莞市长安镇长安街88号', photo: '', totalAmount: 0, status: '待匹配',
     lines: [mkLine(1, '条形连接器 XH2.54 端子', 'XH-254-T', 'Elecbee', 1000, '个', 0,
-      { lot: '2612090003', storeTag: '待检102', packing: '编织袋', pkgUnit: '袋', pkgCount: 2, pkgGroups: [{ count: 2, qty: 500 }], perPackage: 500 })]
+      { lot: '2612090003', storeTag: '待检102', packing: 'PE袋', pkgUnit: '袋', pkgCount: 2, pkgGroups: [{ count: 2, qty: 500 }], perPackage: 500 })]
   },
   {
     /* 演示收货异常：一行正常，一行外箱破损 → 异常单 YJ2026120901 / 异常区 异常201 */

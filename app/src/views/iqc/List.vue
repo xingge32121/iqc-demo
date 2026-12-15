@@ -56,18 +56,21 @@ const modeOrder = ref(null)
 const mode = ref('抽检')
 const sampleN = ref(50)
 const exemptReason = ref('')
+const inspectName = ref('')
 function openMode (row) {
   if (row.draft) return router.push('/iqc/mobile/' + row.no)
   modeOrder.value = row
   mode.value = row.inspectMode || '抽检'
   sampleN.value = row.actualSampleQty || row.sampleQty
   exemptReason.value = ''
+  inspectName.value = d.suggestInspector(row.no)
   modeDialog.value = true
 }
 function startInspect () {
   const o = modeOrder.value
   if (!o) return
   if (!d.can('iqc.inspect')) return ElMessage.warning('当前角色无检验权限')
+  if (inspectName.value && inspectName.value !== '待分配') d.assignInspector(o.no, inspectName.value)
   if (mode.value === '免检') {
     if (!exemptReason.value.trim()) return ElMessage.warning('请填写免检原因')
     d.setInspectMode(o.no, '免检', 0, exemptReason.value.trim())
@@ -305,6 +308,12 @@ async function voidRow (row) {
       <div class="tiny muted2" style="margin-bottom:8px">
         {{ modeOrder.no }} · {{ modeOrder.productCode }} · 来料 {{ modeOrder.qty }} {{ unitOf(modeOrder) }}
         · AQL 建议抽 {{ modeOrder.sampleQty }}
+      </div>
+      <div style="margin-bottom:8px">
+        <div class="tiny muted2" style="margin-bottom:4px">检验员</div>
+        <el-select v-model="inspectName" size="small" style="width:160px">
+          <el-option v-for="s in d.staff.filter(x => x.role === '质检员')" :key="s.id" :label="s.name" :value="s.name" />
+        </el-select>
       </div>
       <el-radio-group v-model="mode">
         <el-radio-button value="抽检">抽检</el-radio-button>

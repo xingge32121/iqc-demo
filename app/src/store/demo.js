@@ -20,9 +20,13 @@ function load() {
         const imgs = Object.fromEntries(buildSeed().products.map(p => [p.code, p.image || '']))
         ;(s.products || []).forEach(p => { if (!p.image) p.image = imgs[p.code] || '' })
         /* 老缓存：未匹配的送货行不该有价格（价格由采购匹配订单后带出） */
+        const legacyPacking = { 编织袋: 'PE袋', 木箱: '纸箱', 托盘: '纸箱' }
+        const legacyPkgUnit = { 托: '箱' }
         ;(s.deliveries || []).forEach(dv => {
           ;(dv.lines || []).forEach(l => {
             if (l.matchStatus !== '已匹配') { l.price = 0; l.amount = 0 }
+            if (legacyPacking[l.packing]) l.packing = legacyPacking[l.packing]
+            if (legacyPkgUnit[l.pkgUnit]) l.pkgUnit = legacyPkgUnit[l.pkgUnit]
           })
           dv.totalAmount = (dv.lines || []).reduce((n, l) => n + (l.amount || 0), 0)
         })
@@ -597,6 +601,15 @@ export const useDemo = defineStore('demo', {
       const o = this.iqcOrders.find(x => x.no === no)
       if (o) o.inspector = name
       this.save()
+    },
+    /* 开检时的检验员建议：已指派优先；否则质检员本人优先；都不是则取质检员名单第一个 */
+    suggestInspector (no) {
+      const o = this.iqcOrders.find(x => x.no === no)
+      if (!o) return ''
+      if (o.inspector && o.inspector !== '待分配') return o.inspector
+      const qcNames = (this.staff || []).filter(s => s.role === '质检员').map(s => s.name)
+      if (qcNames.includes(this.currentUser)) return this.currentUser
+      return qcNames[0] || ''
     },
     /* 开检前选检验方式：抽检（可定数量）/ 全检 / 免检（直接放行，仍需仓库入库） */
     setInspectMode(no, mode, sampleN, reason) {
