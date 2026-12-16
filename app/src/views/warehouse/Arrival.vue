@@ -2,7 +2,7 @@
 import { computed, reactive, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { useDemo, RECEIVERS } from '../../store/demo.js'
+import { useDemo } from '../../store/demo.js'
 import DeliveryNote from '../../components/DeliveryNote.vue'
 import PhoneShell from '../../components/mobile/PhoneShell.vue'
 
@@ -23,15 +23,13 @@ const form = reactive({
   sourceDocNo: '',
   noteDate: d.meta.date,
   receiveAt: d.meta.now,
-  receiver: d.currentUser,
-  warehouse: '东莞仓',
+  receiver: '',
+  warehouse: '',
+  zoneCode: '',
+  binCode: '',
   packingStatus: '正常',
   storeTag: '',
   photos: { note: '', goods: '', packing: '' },
-  contact: '张伟',
-  phone: '13700008888',
-  buyerOrg: '仁昊伟业',
-  addr: '东莞市长安镇长安街88号',
   lines: [makeLine()]
 })
 
@@ -94,8 +92,10 @@ function togglePcSegs (l) {
   pcSegOpen[l.lot] = !pcSegOpen[l.lot]
 }
 const activeLine = computed(() => form.lines[countIndex.value] || null)
-const countedRows = computed(() => form.lines.filter(l => l.counted).length)
-const countedQty = computed(() => form.lines.reduce((n, l) => n + (l.counted ? (+l.qty || 0) : 0), 0))
+/* 有有效分段也算已盘：提交时按分段合计收，不再要求先点「保存盘点」 */
+const rowCounted = (l) => l.counted || hasSegs(l)
+const countedRows = computed(() => form.lines.filter(rowCounted).length)
+const countedQty = computed(() => form.lines.reduce((n, l) => n + (rowCounted(l) ? (hasSegs(l) ? segQty(l) : (+l.qty || 0)) : 0), 0))
 const totalSent = computed(() => form.lines.reduce((n, l) => n + (+l.sentQty || 0), 0))
 const docSummary = computed(() => [form.warehouse, form.receiver, (form.storeTag || '').trim() || autoTag.value].filter(Boolean).join(' · '))
 const receiveDate = computed({
@@ -302,7 +302,48 @@ function clearGroups (l) {
   dropSegs(l)
   if (l.pkgGroups && l.pkgGroups.length) l.pkgGroups = []
 }
-const SITES = ['东莞仓', '武汉仓']
+const SITES = computed(() => d.warehouses.filter(w => w.status !== '停用').map(w => w.name))
+/* 收货仓库下的库区 / 库位：库位挂在库区下，默认待检区 + 第一个库位，仍可手改 */
+const whObj = computed(() => d.warehouses.find(w => w.name === form.warehouse) || null)
+const zoneOptions = computed(() => ((whObj.value || {}).zones || []).filter(z => z.status !== '停用'))
+const binOptions = computed(() => ((whObj.value || {}).bins || []).filter(b => b.status !== '停用' && b.zoneCode === form.zoneCode))
+const zoneName = computed(() => (zoneOptions.value.find(z => z.code === form.zoneCode) || {}).name || '待检区')
+function defaultZoneOf (w) {
+  const zs = ((w || {}).zones || []).filter(z => z.status !== '停用')
+  return (zs.find(z => z.typeCode === 'QC') || zs[0] || {}).code || ''
+}
+function defaultBinOf (w, zoneCode) {
+  const b = ((w || {}).bins || []).find(x => x.status !== '停用' && x.zoneCode === zoneCode)
+  return b ? b.code : ''
+}
+function applyWarehouse (w) {
+  if (w) form.warehouse = w.name
+  form.zoneCode = defaultZoneOf(w)
+  form.binCode = defaultBinOf(w, form.zoneCode)
+}
+/* 登录人决定默认仓库：仓库员锁定本人仓，其他角色默认东莞仓 */
+const loginWarehouseCode = computed(() => {
+  const acc = (d.staff || []).find(x => x.name === d.currentUser)
+  return (acc && acc.warehouseCode) || ''
+})
+const warehouseLocked = computed(() => !!loginWarehouseCode.value)
+const accountWarehouse = () => d.warehouses.find(w => w.code === loginWarehouseCode.value) ||
+  d.warehouses.find(w => w.name === '东莞仓') || d.warehouses[0] || null
+/* 收料员 = 所选仓库的仓管，不手选 */
+function applyAccount () {
+  const w = accountWarehouse()
+  form.warehouse = w ? w.name : '东莞仓'
+  form.receiver = (w && w.manager) || d.currentUser
+  applyWarehouse(w)
+}
+watch(() => d.currentUser, () => applyAccount())
+function onWarehouseChange () {
+  applyWarehouse(whObj.value)
+  form.receiver = (whObj.value && whObj.value.manager) || d.currentUser
+}
+function onZoneChange () { form.binCode = defaultBinOf(whObj.value, form.zoneCode) }
+/* 初始化：按当前登录人带出仓库 / 库区 / 库位；草稿里已有的不覆盖 */
+if (!restoredDraft || !restoredDraft.zoneCode) applyAccount()
 const PACK_STATUS = ['正常', '破损', '受潮', '污染', '挤压', '其他']
 const PACKINGS = ['纸箱', '纸盒', 'PE袋', '编带卷盘', '吸塑盒']
 const ABNORMALS = ['无', '缺数', '破损', '受潮', '污染', '挤压', '其他']
@@ -337,9 +378,9 @@ const currentCountedQty = computed(() => {
 const liveDiff = computed(() => (activeLine.value ? currentCountedQty.value - (+activeLine.value.sentQty || 0) : 0))
 const photoCount = computed(() => form.lines.reduce((n, l) => n + (l.photos || []).length, 0))
 function lineStatus (l) {
-  if (!l.counted) return { cls: 'none', text: '未盘' }
-  const diff = diffOf(l)
-  if (!diff) return { cls: 'ok', text: '已盘 ' + (+l.qty || 0) }
+  if (!l.counted && !hasSegs(l)) return { cls: 'none', text: '未盘' }
+  const diff = (hasSegs(l) ? segQty(l) : (+l.qty || 0)) - (+l.sentQty || 0)
+  if (!diff) return { cls: 'ok', text: '已盘 ' + (hasSegs(l) ? segQty(l) : (+l.qty || 0)) }
   return { cls: diff < 0 ? 'short' : 'over', text: '差异 ' + (diff > 0 ? '+' : '') + diff }
 }
 /* 新段：起箱号接着上一段，默认 100 箱一段；每箱数量先按包装换算预填，现场再改 */
@@ -407,9 +448,6 @@ const totalQty = computed(() => form.lines.reduce((n, l) => n + (+l.qty || 0), 0
 /* 提交中锁定按钮，防重复提交 */
 const submitting = ref(false)
 
-/* 收料员候选：当前登录人始终在列表里（默认选中他） */
-const receiverOptions = computed(() => [...new Set([d.currentUser, ...RECEIVERS])])
-
 /* 待检标识：默认按当天第 N 张收货单自动编号（待检101、102…），现场可改成实卡号 */
 const autoTag = computed(() => {
   const date = (form.receiveAt || d.meta.now).slice(0, 10)
@@ -434,17 +472,14 @@ const preview = computed(() => ({
   receiver: form.receiver,
   warehouse: form.warehouse,
   packingStatus: form.packingStatus,
-  storeArea: '待检区',
+  storeArea: zoneName.value,
+  storeBin: form.binCode,
   storeTag: (form.storeTag || '').trim() || autoTag.value,
   supplierText: form.sourceName || '—',
   supplierCode: null,
   supplierNoteNo: form.sourceDocNo,
   sourceType: form.sourceType,
   sourceName: form.sourceName,
-  contact: form.contact,
-  phone: form.phone,
-  buyerOrg: form.buyerOrg,
-  addr: form.addr,
   photoAt: form.photos.note,
   photos: { ...form.photos },
   lines: form.lines.map((l, i) => ({
@@ -528,8 +563,6 @@ function parseDeliveryPhoto () {
     setTimeout(() => resolve({
       supplierText: sup.short || sup.name,
       supplierNoteNo: 'DS-2026120907',
-      contact: '张伟',
-      phone: '13700008888',
       poNo: po ? po.no : '',
       lines
     }), 1400)
@@ -545,8 +578,6 @@ async function shootAndParse () {
     form.sourceType = '供应商送货'
     form.sourceName = data.supplierText
     form.sourceDocNo = data.supplierNoteNo
-    form.contact = data.contact
-    form.phone = data.phone
     form.photos.note = d.meta.now
     form.lines = data.lines.map(l => ({ ...l }))
     form.lines.forEach(assignLot)
@@ -672,7 +703,21 @@ function submit () {
     return
   }
   /* 送货数量没填就按实收数量算（纸单上通常一致）；没保存的分段只是草稿，不入库 */
-  const lines = form.lines.map(l => ({ ...l, sentQty: l.sentQty || l.qty, countSegs: l.counted ? (l.countSegs || []) : [] }))
+  /* 有有效分段的行按分段合计收，段明细一并入库（不依赖是否点过「保存盘点」） */
+  const lines = form.lines.map(l => {
+    const segs = (l.countSegs || [])
+      .filter(s => (+s.to || 0) >= (+s.from || 0) && segSubQty(s) > 0)
+      .map(s => ({ from: Math.max(1, +s.from || 1), to: Math.max(1, +s.to || 1), perBox: perBoxOf(s), qty: segSubQty(s) }))
+    if (!segs.length) return { ...l, sentQty: l.sentQty || l.qty, countSegs: [] }
+    return {
+      ...l,
+      sentQty: l.sentQty || l.qty,
+      counted: true,
+      countSegs: segs,
+      qty: segs.reduce((n, s) => n + s.qty, 0),
+      pkgCount: segs.reduce((n, s) => n + Math.max(0, s.to - s.from + 1), 0)
+    }
+  })
   submitting.value = true
   const { delivery } = d.registerArrival({ ...form, lines })
   clearDraft()
@@ -701,6 +746,8 @@ function resetForm () {
   segOpen.value = false
   pcSummaryOpen.value = false
   photoErr.value = ''
+  /* 库区 / 库位回到当前登录人仓库的默认值 */
+  applyAccount()
   initLotSeq()
   form.lines.forEach(assignLot)
 }
@@ -736,9 +783,10 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="page-head">
-    <h2>送货单登记</h2>
-    <span class="desc">仓库只照抄送货单，不判断料号 —— 匹配是采购的事</span>
+    <h2>到货登记</h2>
+    <span class="desc">仓库只照抄纸单，不判断料号 —— 匹配是采购的事</span>
     <span class="spacer" />
+    <el-button size="small" @click="router.push('/warehouse/arrival')">← 登记列表</el-button>
     <el-radio-group v-model="padMode" size="small">
       <el-radio-button value="pc">PC 端</el-radio-button>
       <el-radio-button value="pad">PAD 现场</el-radio-button>
@@ -787,41 +835,40 @@ onBeforeUnmount(() => {
                 />
               </el-form-item>
               <el-form-item label="收货仓库">
-                <el-select v-model="form.warehouse" style="width:100%">
+                <el-select v-model="form.warehouse" style="width:100%" :disabled="warehouseLocked" @change="onWarehouseChange">
                   <el-option v-for="w in SITES" :key="w" :label="w" :value="w" />
+                </el-select>
+                <div v-if="warehouseLocked" class="tiny muted2" style="line-height:1.5;margin-top:2px">收货仓库随登录人锁定</div>
+              </el-form-item>
+              <el-form-item label="库区">
+                <el-select v-model="form.zoneCode" style="width:100%" @change="onZoneChange">
+                  <el-option v-for="z in zoneOptions" :key="z.code" :label="z.name" :value="z.code" />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="库位">
+                <el-select v-model="form.binCode" style="width:100%" placeholder="选择库位" filterable>
+                  <el-option v-for="b in binOptions" :key="b.code" :label="`${b.code} · ${b.name}`" :value="b.code" />
                 </el-select>
               </el-form-item>
               <el-form-item label="收料员">
-                <el-select v-model="form.receiver" style="width:100%">
-                  <el-option v-for="r in receiverOptions" :key="r" :label="r" :value="r" />
-                </el-select>
+                <div class="row-flex" style="width:100%">
+                  <span class="small">{{ form.receiver }}</span>
+                  <span class="tiny muted2">（随登录人带出）</span>
+                </div>
               </el-form-item>
               <el-form-item label="外包装情况">
                 <el-select v-model="form.packingStatus" style="width:100%">
                   <el-option v-for="p in PACK_STATUS" :key="p" :label="p" :value="p" />
                 </el-select>
               </el-form-item>
-              <el-form-item label="存放">
+              <el-form-item label="存放标识">
                 <div class="row-flex" style="gap:6px;width:100%">
-                  <span class="small" style="white-space:nowrap">待检区</span>
                   <el-input v-model="form.storeTag" :placeholder="autoTag + '（自动）'" style="flex:1" />
                   <el-button link type="primary" @click="form.storeTag = ''">自动</el-button>
                 </div>
                 <div v-if="abnormalCount" class="tiny warn-txt" style="line-height:1.5;margin-top:2px">
                   异常 {{ abnormalCount }} 行 → 异常区，提交后生成收货异常单
                 </div>
-              </el-form-item>
-              <el-form-item label="联系人">
-                <el-input v-model="form.contact" />
-              </el-form-item>
-              <el-form-item label="联系电话">
-                <el-input v-model="form.phone" />
-              </el-form-item>
-              <el-form-item label="购货单位">
-                <el-input v-model="form.buyerOrg" />
-              </el-form-item>
-              <el-form-item label="送货地址" class="span-all">
-                <el-input v-model="form.addr" />
               </el-form-item>
             </div>
           </el-form>
@@ -936,7 +983,7 @@ onBeforeUnmount(() => {
         <template v-if="padScreen === 'doc'">
           <div class="m-nav">
             <div class="m-nav-t left">
-              <b>送货单登记</b>
+              <b>到货登记</b>
               <span>{{ preview.no }}</span>
             </div>
             <span class="m-prog2">已盘 {{ countedRows }}/{{ form.lines.length }}<i v-if="draftSavedAt"> · 草稿 {{ draftSavedAt }}</i></span>
@@ -1057,14 +1104,26 @@ onBeforeUnmount(() => {
                 <div class="m-row">
                   <label class="m-field">
                     <span>收货仓库</span>
-                    <select v-model="form.warehouse" class="m-in">
+                    <select v-model="form.warehouse" class="m-in" :disabled="warehouseLocked" @change="onWarehouseChange">
                       <option v-for="w in SITES" :key="w" :value="w">{{ w }}</option>
                     </select>
                   </label>
                   <label class="m-field">
                     <span>收料员</span>
-                    <select v-model="form.receiver" class="m-in">
-                      <option v-for="r in receiverOptions" :key="r" :value="r">{{ r }}</option>
+                    <input :value="form.receiver" class="m-in" disabled />
+                  </label>
+                </div>
+                <div class="m-row">
+                  <label class="m-field">
+                    <span>库区</span>
+                    <select v-model="form.zoneCode" class="m-in" @change="onZoneChange">
+                      <option v-for="z in zoneOptions" :key="z.code" :value="z.code">{{ z.name }}</option>
+                    </select>
+                  </label>
+                  <label class="m-field">
+                    <span>库位</span>
+                    <select v-model="form.binCode" class="m-in">
+                      <option v-for="b in binOptions" :key="b.code" :value="b.code">{{ b.code }} · {{ b.name }}</option>
                     </select>
                   </label>
                 </div>

@@ -11,17 +11,24 @@ const route = useRoute()
 const router = useRouter()
 
 const isOqc = computed(() => route.path.startsWith('/oqc'))
-const listPath = computed(() => (isOqc.value ? '/oqc/list' : '/iqc/list'))
 const order = computed(() => {
   const src = isOqc.value ? d.oqcOrders : d.iqcOrders
   return src.find(o => o.no === route.params.no)
+})
+/* 返回：未完成回申请质检，已完成回质检完成 */
+const listPath = computed(() => {
+  if (isOqc.value) return '/inspection/done?kind=OQC'
+  return order.value && order.value.status !== '待检'
+    ? '/inspection/done?kind=IQC'
+    : '/inspection/request?kind=IQC'
 })
 const product = computed(() => (order.value ? d.productsByCode[order.value.productCode] : null))
 const supplier = computed(() => (order.value ? d.suppliersByCode[order.value.supplierCode] : null))
 const delivery = computed(() => (order.value ? d.deliveries.find(x => x.no === order.value.arrivalNo) : null))
 const dLine = computed(() => (delivery.value && order.value ? delivery.value.lines.find(l => l.ln === order.value.lineNo) : null))
 const plan = computed(() => (order.value ? d.planFor(product.value ? product.value.categoryId : null) : { items: [], version: 0 }))
-const editable = computed(() => order.value && order.value.status === '待检' && d.can('iqc.inspect'))
+const editable = computed(() => order.value && order.value.status === '待检' &&
+  (!order.value.requestStatus || order.value.requestStatus === '已审核') && d.can('iqc.inspect'))
 
 const items = computed(() => {
   if (!order.value) return []
@@ -179,7 +186,10 @@ const bCls = s => ({ CR: 'b-ng', MA: 'b-warn', MI: 'b-info' }[s] || 'b-gray')
   <template v-if="order">
     <div class="page-head">
       <h2>{{ isOqc ? '出货检验' : '检验作业' }}</h2>
-      <span class="mono muted">{{ order.no }}</span>
+      <span class="mono muted">
+        {{ order.no }}
+        <template v-if="order.inspectNo && order.inspectNo !== order.no"> · 检验单 {{ order.inspectNo }}</template>
+      </span>
       <span class="b" :class="order.status === '待检' ? 'b-warn' : order.result === '合格' ? 'b-ok' : 'b-ng'">{{ order.status }}</span>
       <span class="spacer" />
       <el-button size="small" @click="router.push(listPath)">返回列表</el-button>

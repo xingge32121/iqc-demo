@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useDemo } from '../../store/demo.js'
+import RowActions from '../../components/RowActions.vue'
 
 const d = useDemo()
 const route = useRoute()
@@ -41,6 +42,11 @@ function openProcess (row) {
   pForm.remark = ''
   pForm.handler = d.currentUser
   dlg.value = true
+}
+/* 操作列：统一进「···」 */
+function rowActions (row) {
+  if (row.exceptionStatus !== '待处理' || !d.can('exception.dispose')) return []
+  return [{ key: 'process', label: '处理', icon: 'EditPen' }]
 }
 function confirmProcess () {
   if (!pForm.remark.trim()) return ElMessage.warning('请填写处理说明')
@@ -118,8 +124,7 @@ onMounted(() => {
         </el-table-column>
         <el-table-column label="操作" width="86" fixed="right">
           <template #default="{ row }">
-            <el-button v-if="row.exceptionStatus === '待处理'" size="small" type="primary" plain @click="openProcess(row)">处理</el-button>
-            <span v-else class="muted2 tiny">已处理</span>
+            <RowActions :actions="rowActions(row)" @command="openProcess(row)" />
           </template>
         </el-table-column>
         <template #empty><div class="center muted" style="padding:30px">没有收货异常</div></template>

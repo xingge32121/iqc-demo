@@ -61,18 +61,13 @@ const cn = computed(() => {
     </div>
     <div class="p-head">
       <div><span class="lb">{{ partyLabel }}</span>{{ delivery.supplierText }}</div>
-      <div v-if="!compact"><span class="lb">购货单位</span>{{ delivery.buyerOrg }}</div>
-      <div v-if="!compact"><span class="lb">送 货 地 址</span>{{ delivery.addr }}</div>
-      <div>
-        <span class="lb">联系人</span>{{ delivery.contact || '—' }}<span style="margin-left:14px">{{ delivery.phone || '' }}</span>
-        <span v-if="delivery.supplierNoteNo" style="margin-left:14px">
-          <span class="lb">{{ docLabel }}</span>{{ delivery.supplierNoteNo }}
-        </span>
+      <div v-if="delivery.supplierNoteNo">
+        <span class="lb">{{ docLabel }}</span>{{ delivery.supplierNoteNo }}
       </div>
       <div v-if="delivery.warehouse">
         <span class="lb">收货仓库</span>{{ delivery.warehouse }}
         <span style="margin-left:14px"><span class="lb">外包装</span>{{ delivery.packingStatus || '正常' }}</span>
-        <span style="margin-left:14px"><span class="lb">存放</span>{{ delivery.storeArea || '待检区' }} {{ delivery.storeTag || '' }}</span>
+        <span style="margin-left:14px"><span class="lb">存放</span>{{ delivery.storeArea || '待检区' }} {{ delivery.storeTag || '' }}{{ delivery.storeBin ? ' · ' + delivery.storeBin : '' }}</span>
       </div>
       <div v-if="abnormalLines.length">
         <span class="lb">收货异常</span>
@@ -111,7 +106,6 @@ const cn = computed(() => {
       <span>大写：{{ cn }}</span>
     </div>
     <div class="p-foot">
-      <span>送货人：{{ delivery.contact || '' }}</span>
       <span>收料员签字：<span style="display:inline-block;width:90px;border-bottom:1px solid #bbb">&nbsp;</span></span>
     </div>
     <img v-if="delivery.photo" class="p-photo" :src="delivery.photo" alt="送货单照片" />

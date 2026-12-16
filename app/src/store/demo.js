@@ -14,9 +14,36 @@ function load() {
       if (s && s.meta && s.suppliers) {
         /* 老缓存升级：补上后加的出货检验 / 仓库数据 */
         if (!s.oqcOrders) s.oqcOrders = buildSeed().oqcOrders
-        if (!s.dicts) s.dicts = buildSeed().dicts
-        if (!s.warehouses) { const b = buildSeed(); s.warehouses = b.warehouses; s.stocks = b.stocks }
+        const seedNow = buildSeed()
+        /* 老缓存的账号表没有 roleKey / 仓库归属：整表换成新种子；否则只补新账号 */
+        if (!s.staff || s.staff.some(x => !x.roleKey)) s.staff = seedNow.staff
+        else seedNow.staff.forEach(acc => {
+          if (!s.staff.some(x => x.name === acc.name)) s.staff.push(acc)
+        })
+        if (!s.dicts) s.dicts = seedNow.dicts
+        else {
+          ;['zoneType', 'warehouseType', 'warehouseCategory'].forEach(k => {
+            if (!s.dicts[k]) s.dicts[k] = seedNow.dicts[k]
+          })
+        }
         if (!s.stocks) s.stocks = []
+        if (!s.stockRequests) s.stockRequests = []
+        /* 仓库主数据升级：旧结构只有 code/name/locations，没有库区/库位 */
+        if (!s.warehouses || s.warehouses.some(w => !Array.isArray(w.zones) || !Array.isArray(w.bins))) {
+          const legacyCode = { 'WH-01': 'CK00001', 'WH-02': 'CK00002', 'WH-03': 'CK00001' }
+          s.warehouses = seedNow.warehouses
+          s.stocks.forEach(st => {
+            const code = legacyCode[st.warehouseCode] || st.warehouseCode
+            const w = s.warehouses.find(x => x.code === code)
+            if (!w) return
+            st.warehouseCode = w.code
+            st.warehouseName = w.name
+            if (!(w.locations || []).includes(st.location)) st.location = (w.locations || [])[0] || st.location
+          })
+          ;(s.iqcOrders || []).forEach(o => {
+            if (o.stockLoc) o.stockLoc = String(o.stockLoc).replace(/^原料仓/, '东莞仓')
+          })
+        }
         /* 产品图片按料号从种子补（旧缓存没有 image 字段） */
         const imgs = Object.fromEntries(buildSeed().products.map(p => [p.code, p.image || '']))
         ;(s.products || []).forEach(p => { if (!p.image) p.image = imgs[p.code] || '' })
@@ -39,14 +66,15 @@ function load() {
 }
 
 const PERMS = {
-  purchase: ['arrival.match', 'supplier.create', 'po.create'],
+  purchase: ['arrival.match', 'supplier.create', 'po.create', 'inspection.request'],
+  purchaseMgr: ['arrival.match', 'po.create', 'inspection.request', 'inspection.audit'],
   warehouse: ['arrival.create', 'stock.in'],
   inspector: ['iqc.inspect', 'iqc.assign'],
   manager: ['exception.dispose', 'config.edit'],
   admin: ['*']
 }
 
-/* 演示用：每个角色对应的登录人 + 仓库收料员名单 */
+/* 演示用：每个角色对应的登录人（旧缓存没有 user 时兜底） */
 const ROLE_USERS = {
   purchase: '李强',
   warehouse: '张伟',
@@ -54,26 +82,31 @@ const ROLE_USERS = {
   manager: '王经理',
   admin: '张伟'
 }
-export const RECEIVERS = ['张伟', '刘敏', '陈静']
 
 export const useDemo = defineStore('demo', {
   state: () => {
     const saved = load()
+    /* 登录人决定角色：缓存里的 user 优先，旧数据按角色兜底 */
+    const acc = (saved.staff || []).find(x => x.name === saved.user) ||
+      (saved.staff || []).find(x => x.roleKey === saved.role) ||
+      (saved.staff || [])[0]
     return {
       ...saved,
-      role: saved.role || 'admin',
+      user: acc ? acc.name : '管理员',
+      role: acc ? acc.roleKey : (saved.role || 'admin'),
       guideOpen: false,
       dirtyTick: 0
     }
   },
 
   getters: {
-    /* 当前登录人：按角色取演示账号姓名 */
-    currentUser: (s) => ROLE_USERS[s.role] || '张伟',
+    /* 当前登录人：角色由登录人带出 */
+    currentUser: (s) => s.user || ROLE_USERS[s.role] || '张伟',
+    currentAccount: (s) => (s.staff || []).find(x => x.name === s.user) || null,
     suppliersByCode: (s) => Object.fromEntries(s.suppliers.map(x => [x.code, x])),
     productsByCode: (s) => Object.fromEntries(s.products.map(x => [x.code, x])),
     categoriesById: (s) => Object.fromEntries(s.categories.map(x => [x.id, x])),
-    pendingIqc: (s) => s.iqcOrders.filter(o => o.status === '待检'),
+    pendingIqc: (s) => s.iqcOrders.filter(o => o.status === '待检' && (!o.requestStatus || o.requestStatus === '已审核')),
     openExceptions: (s) => s.exceptions.filter(e => e.conclusion !== '已闭环'),
     pendingLines: (s) => s.deliveries.filter(d => (d.sourceType || '供应商送货') === '供应商送货').flatMap(d => d.lines.filter(l => l.matchStatus !== '已匹配' && l.exceptionStatus !== '已退货' && l.exceptionStatus !== '待处理').map(l => ({ ...l, deliveryNo: d.no, supplierCode: d.supplierCode }))),
     pendingDeliveries: (s) => s.deliveries.filter(d => (d.sourceType || '供应商送货') === '供应商送货' && d.status !== '已匹配').length,
@@ -113,6 +146,13 @@ export const useDemo = defineStore('demo', {
       return list.includes('*') || list.includes(perm)
     },
     setRole(r) { this.role = r },
+    /* 切换登录人：角色跟着人走 */
+    setUser(name) {
+      const acc = (this.staff || []).find(x => x.name === name)
+      this.user = name
+      if (acc && acc.roleKey) this.role = acc.roleKey
+      this.save()
+    },
     save() {
       try {
         const { role, guideOpen, dirtyTick, ...data } = this.$state
@@ -121,7 +161,8 @@ export const useDemo = defineStore('demo', {
     },
     resetDemo() {
       const role = this.role
-      this.$state = { ...buildSeed(), role, guideOpen: false, dirtyTick: 1 }
+      const user = this.user || '管理员'
+      this.$state = { ...buildSeed(), role, user, guideOpen: false, dirtyTick: 1 }
       this.save()
       /* 收货登记的现场草稿是独立 key，重置演示时一并清掉，避免下次进页面恢复旧单据 */
       try { localStorage.removeItem('qms-arrival-draft-v1') } catch (e) {}
@@ -218,6 +259,11 @@ export const useDemo = defineStore('demo', {
       const lotPrefix = ymd.slice(2)
       const photos = form.photos || { note: '', goods: '', packing: '' }
       const storeTag = (form.storeTag || '').trim() || ('待检' + String(101 + this.deliveries.filter(x => x.date === date).length))
+      /* 收货仓库 / 库区 / 库位：仓库现场按账号带出，库位挂在库区下 */
+      const wh = this.warehouses.find(w => w.name === (form.warehouse || '')) || this.warehouses[0]
+      const zone = wh && (wh.zones || []).find(z => z.code === form.zoneCode)
+      const zoneName = zone ? zone.name : '待检区'
+      const storeBin = form.binCode || ''
       const sourceType = form.sourceType || '供应商送货'
       const isSupplier = sourceType === '供应商送货'
       const sourceName = (form.sourceName || '').trim()
@@ -243,7 +289,7 @@ export const useDemo = defineStore('demo', {
           pkgGroups: (l.pkgGroups || []).filter(g => (+g.count || 0) > 0).map(g => ({ count: +g.count || 0, qty: +g.qty || 0 })),
           countSegs: (l.countSegs || [])
             .filter(s => (+s.to || 0) >= (+s.from || 0) && (+s.qty || 0) > 0)
-            .map(s => ({ from: +s.from || 0, to: +s.to || 0, qty: +s.qty || 0 })),
+            .map(s => ({ from: +s.from || 0, to: +s.to || 0, perBox: +(s.perBox || 0), qty: +s.qty || 0 })),
           photos: (l.photos || []).filter(Boolean),
           perPackage: (Number(l.pkgCount) || 0) ? Math.round((Number(l.qty) || 0) / Number(l.pkgCount)) : 0,
           packingStatus: l.packingStatus || '正常',
@@ -251,7 +297,8 @@ export const useDemo = defineStore('demo', {
           /* 有异常说明的行进异常区，挂独立的收货异常单号；其余行共用收货单的待检标识 */
           abnormal,
           abnormalDesc: isAbn ? (l.abnormalDesc || '') : '',
-          storeArea: isAbn ? '异常区' : '待检区',
+          storeArea: isAbn ? '异常区' : zoneName,
+          storeBin: isAbn ? '' : storeBin,
           storeTag: isAbn ? ('异常' + String(201 + yjSeq - 1)) : storeTag,
           exceptionNo: isAbn ? ('YJ' + ymd + String(yjSeq).padStart(2, '0')) : '',
           exceptionStatus: isAbn ? '待处理' : '',
@@ -272,7 +319,9 @@ export const useDemo = defineStore('demo', {
         receiver: form.receiver || '',
         warehouse: form.warehouse || '东莞仓',
         packingStatus: form.packingStatus || '正常',
-        storeArea: '待检区',
+        storeArea: zoneName,
+        storeZoneCode: form.zoneCode || '',
+        storeBin,
         storeTag,
         sourceType,
         sourceName,
@@ -280,10 +329,6 @@ export const useDemo = defineStore('demo', {
         supplierCode: null,
         supplierText: isSupplier ? (sourceName || '未填写') : '',
         supplierNoteNo: isSupplier ? sourceDocNo : '',
-        contact: form.contact || '',
-        phone: form.phone || '',
-        buyerOrg: form.buyerOrg || '仁昊伟业',
-        addr: form.addr || '东莞市长安镇长安街88号',
         photo: '',
         photoAt: photos.note || '',
         photos: { ...photos },
@@ -297,8 +342,27 @@ export const useDemo = defineStore('demo', {
       return { delivery, unregistered: false }
     },
 
+    /* 撤回登记：只有未匹配、未开检验单、未产生异常处理的单据才能整单撤回 */
+    withdrawArrival(no) {
+      const dv = this.deliveries.find(x => x.no === no)
+      if (!dv) return { ok: false, msg: '单据不存在' }
+      if ((dv.lines || []).some(l => l.matchStatus === '已匹配' || (l.splits || []).length)) {
+        return { ok: false, msg: '已有货品匹配到采购订单，不能撤回' }
+      }
+      if (this.iqcOrders.some(o => o.arrivalNo === no)) {
+        return { ok: false, msg: '已生成检验单，不能撤回' }
+      }
+      if ((dv.lines || []).some(l => l.exceptionNo)) {
+        return { ok: false, msg: '已生成收货异常单，请先在「收货异常」处理' }
+      }
+      this.deliveries = this.deliveries.filter(x => x.no !== no)
+      this.save()
+      return { ok: true }
+    },
+
     /* 收货异常处理：转待检（回到匹配池）/ 让步接收 / 退货 */
     resolveException(deliveryNo, ln, status, remark, handler) {
+      if (!this.can('exception.dispose')) return null
       const dv = this.deliveries.find(x => x.no === deliveryNo)
       const line = dv && dv.lines.find(l => l.ln === ln)
       if (!line || line.exceptionStatus !== '待处理') return null
@@ -335,10 +399,17 @@ export const useDemo = defineStore('demo', {
     },
     /* 作废检验单：仅未提交的单；退回该段写进采购订单的到货数量，行回到待匹配 */
     voidIqc(no) {
-      if (!this.can('iqc.inspect')) return { ok: false, msg: '没有作废权限' }
       const o = this.iqcOrders.find(x => x.no === no)
       if (!o) return { ok: false, msg: '检验单不存在' }
+      const isRequest = !!o.requestStatus
+      if (!this.can('iqc.inspect') && !(isRequest && this.can('inspection.request'))) return { ok: false, msg: '没有作废权限' }
       if (o.status !== '待检') return { ok: false, msg: '已提交检验的单不能作废' }
+      /* 新流程的申请单：只撤申请，不动采购订单已到货 */
+      if (isRequest) {
+        this.iqcOrders = this.iqcOrders.filter(x => x.no !== no)
+        this.save()
+        return { ok: true }
+      }
       const dv = this.deliveries.find(x => x.no === o.arrivalNo)
       const line = dv && dv.lines.find(l => l.ln === o.lineNo)
       const split = line && (line.splits || []).find(s => s.iqcNo === no)
@@ -427,8 +498,130 @@ export const useDemo = defineStore('demo', {
     },
     nextIqcNo() {
       const d = this.meta.date.replace(/-/g, '')
-      const nums = this.iqcOrders.filter(o => o.no.startsWith('IQC' + d)).map(o => +o.no.split('-')[1])
+      const nums = this.iqcOrders
+        .map(o => String(o.inspectNo || o.no))
+        .filter(x => x.startsWith('IQC' + d))
+        .map(x => +x.split('-')[1])
       return 'IQC' + d + '-' + String((nums.length ? Math.max(...nums) : 0) + 1).padStart(3, '0')
+    },
+
+    /* ---------- 质检申请：采购订单行 → 申请单 → 采购经理审核 ---------- */
+    nextRequestNo() {
+      const base = this.meta.date.replace(/-/g, '')
+      const prefix = 'SQ' + base
+      const nums = this.iqcOrders
+        .map(o => String(o.no))
+        .filter(x => x.length === prefix.length + 2 && x.startsWith(prefix))
+        .map(x => +x.slice(-2))
+      return prefix + String((nums.length ? Math.max(...nums) : 0) + 1).padStart(2, '0')
+    },
+    /* 同一采购订单行已占用的申请数量（含已完成，驳回的单不释放） */
+    poLineRequested(poNo, poLineNo) {
+      return this.iqcOrders
+        .filter(o => o.poNo === poNo && o.poLineNo === poLineNo && o.requestStatus !== '已作废')
+        .reduce((n, o) => n + (+o.qty || 0), 0)
+    },
+    poLineAvailable(poNo, poLineNo) {
+      const po = this.purchaseOrders.find(p => p.no === poNo)
+      const pl = po && po.lines.find(l => l.ln === poLineNo)
+      if (!pl) return 0
+      return Math.max(0, (pl.arrivedQty || 0) - this.poLineRequested(poNo, poLineNo))
+    },
+    createInspectionRequest({ poNo, poLineNo, qty, remark, deliveryNo, lineNo }) {
+      if (!this.can('inspection.request')) return { ok: false, msg: '没有申请质检权限' }
+      const po = this.purchaseOrders.find(p => p.no === poNo)
+      const pl = po && po.lines.find(l => l.ln === poLineNo)
+      if (!pl) return { ok: false, msg: '采购订单行不存在' }
+      const dup = this.iqcOrders.find(o => o.requestStatus && (
+        deliveryNo
+          ? (o.arrivalNo === deliveryNo && o.lineNo === lineNo)
+          : (o.poNo === poNo && o.poLineNo === poLineNo)))
+      if (dup) return { ok: false, msg: '该行已申请质检 ' + dup.no }
+      const n = Number(qty) || 0
+      if (n <= 0) return { ok: false, msg: '申请数量必须大于 0' }
+      const order = {
+        no: this.nextRequestNo(), inspectNo: '', requestStatus: '待审核', type: 'IQC', sourceType: '采购',
+        date: this.meta.date, poNo, poLineNo,
+        arrivalNo: deliveryNo || '', lineNo: lineNo == null ? null : lineNo,
+        supplierCode: po.supplierCode, productCode: pl.productCode,
+        qty: n, requestQty: n,
+        requestedBy: this.currentUser, requestedAt: this.meta.now, requestRemark: remark || '',
+        auditedBy: '', auditedAt: '', auditRemark: '',
+        inspector: '待分配', sampleQty: 0, ac: 0, re: 0, planVersion: 0, itemsSnapshot: [],
+        status: '待检', result: '待检验', items: [], defectQty: 0, okQty: 0, rate: '—', submitAt: ''
+      }
+      this.iqcOrders.unshift(order)
+      this.save()
+      return { ok: true, order }
+    },
+    /* 整单申请：给收货单里已匹配、未申请的行各生成一张 SQ */
+    createInspectionRequestsForDelivery(deliveryNo, remark) {
+      const dv = this.deliveries.find(x => x.no === deliveryNo)
+      if (!dv) return { ok: false, msg: '收货单不存在', created: [], skipped: [] }
+      const created = []
+      const skipped = []
+      ;(dv.lines || []).forEach(l => {
+        if (l.exceptionStatus === '已退货') return
+        if (!l.poNo) { skipped.push({ ln: l.ln, msg: '未匹配采购订单' }); return }
+        const req = this.iqcOrders.find(o => o.requestStatus &&
+          ((o.arrivalNo === dv.no && o.lineNo === l.ln) || (o.poNo === l.poNo && o.poLineNo === l.poLineNo)))
+        if (req) { skipped.push({ ln: l.ln, msg: '已申请 ' + req.no }); return }
+        const avail = +l.qty || 0
+        if (avail <= 0) { skipped.push({ ln: l.ln, msg: '没有到货数量' }); return }
+        const r = this.createInspectionRequest({
+          poNo: l.poNo, poLineNo: l.poLineNo, qty: avail, remark, deliveryNo: dv.no, lineNo: l.ln
+        })
+        if (r.ok) created.push(r.order)
+        else skipped.push({ ln: l.ln, msg: r.msg })
+      })
+      return { ok: created.length > 0, created, skipped }
+    },
+    /* 采购经理审核：通过后进入检验任务，驳回要写意见 */
+    auditInspectionRequest(no, { approve, remark }) {
+      if (!this.can('inspection.audit')) return { ok: false, msg: '没有审核权限' }
+      const o = this.iqcOrders.find(x => x.no === no)
+      if (!o || !o.requestStatus) return { ok: false, msg: '申请单不存在' }
+      if (o.requestStatus !== '待审核') return { ok: false, msg: '这张申请单已审核' }
+      if (!approve && !(remark || '').trim()) return { ok: false, msg: '驳回请填写意见' }
+      o.auditedBy = this.currentUser
+      o.auditedAt = this.meta.now
+      o.auditRemark = remark || ''
+      if (!approve) {
+        o.requestStatus = '已驳回'
+      } else {
+        o.requestStatus = '已审核'
+        const p = this.productsByCode[o.productCode]
+        const plan = this.planFor(p ? p.categoryId : null)
+        const sp = samplePlan(o.qty)
+        o.sampleQty = sp.n
+        o.ac = sp.ac
+        o.re = sp.re
+        o.planVersion = plan.version
+        o.itemsSnapshot = plan.items.map(t => ({ ...t }))
+      }
+      this.save()
+      return { ok: true, order: o }
+    },
+    /* 驳回后原单修改重提 */
+    resubmitInspectionRequest(no, { qty, remark }) {
+      if (!this.can('inspection.request')) return { ok: false, msg: '没有申请质检权限' }
+      const o = this.iqcOrders.find(x => x.no === no)
+      if (!o || o.requestStatus !== '已驳回') return { ok: false, msg: '只有已驳回的申请单能重提' }
+      const avail = this.poLineAvailable(o.poNo, o.poLineNo) + (+o.qty || 0)
+      const n = Number(qty) || 0
+      if (n <= 0) return { ok: false, msg: '申请数量必须大于 0' }
+      if (n > avail) return { ok: false, msg: `最多可申请 ${avail}` }
+      o.qty = n
+      o.requestQty = n
+      if (remark !== undefined) o.requestRemark = remark
+      o.requestStatus = '待审核'
+      o.requestedBy = this.currentUser
+      o.requestedAt = this.meta.now
+      o.auditedBy = ''
+      o.auditedAt = ''
+      o.auditRemark = ''
+      this.save()
+      return { ok: true, order: o }
     },
     /* 送货行已分配数量（拆多张单时是各段之和） */
     lineAllocated(line) {
@@ -442,7 +635,7 @@ export const useDemo = defineStore('demo', {
       const line = d && d.lines.find(l => l.ln === ln)
       if (!line) return null
       const r = this.matchLineSplit(deliveryNo, ln, [{ poNo, poLineNo, productCode, qty: line.qty, level }])
-      return r.blocked ? null : r.iqcs[0]
+      return r.blocked ? null : r.splits
     },
     /* 一行拆多张采购订单行：分配 → 各自回写已到货 → 各自生成 IQC
        allocations: [{ poNo, poLineNo, productCode, qty, level }] */
@@ -481,10 +674,14 @@ export const useDemo = defineStore('demo', {
         return { blocked: 'supplier', iqcs: [], suppliers: [otherSup[0], supCodes[0]].map(c => (this.suppliers.find(s => s.code === c) || {}).name || c) }
       }
 
-      /* 已经开检的单不许重分配，现场数据不能回滚（有草稿也算开检） */
-      const started = (line.splits || [])
-        .map(s => this.iqcOrders.find(o => o.no === s.iqcNo))
-        .filter(o => o && (o.status !== '待检' || o.draft))
+      /* 已经开检 / 已申请质检的订单行不许重分配，现场数据不能回滚（有草稿也算开检） */
+      const started = [
+        ...(line.splits || [])
+          .map(s => this.iqcOrders.find(o => o.no === s.iqcNo))
+          .filter(o => o && (o.status !== '待检' || o.draft)),
+        ...this.iqcOrders.filter(o => o.requestStatus && o.requestStatus !== '已驳回' &&
+          list.some(a => a.poNo === o.poNo && a.poLineNo === o.poLineNo))
+      ]
       if (started.length) return { blocked: 'started', iqcs: [], started }
 
       /* 1) 先回滚旧分配：只退「实际写进订单」的数量，超交部分本来就没写 */
@@ -500,8 +697,7 @@ export const useDemo = defineStore('demo', {
         if (po.status === '已到货' && !po.lines.every(l => (l.arrivedQty || 0) >= l.qty)) po.status = '待收货'
       })
 
-      /* 2) 采购认领供应商：这时送货单才挂上主数据（仓库登记时只填了纸单名字），
-            必须在建检验单之前，否则生成的单供应商是空的 */
+      /* 2) 采购认领供应商：这时送货单才挂上主数据（仓库登记时只填了纸单名字） */
       const sup = this.suppliers.find(s => s.code === supCodes[0])
       if (sup) {
         if (d.supplierCode !== sup.code) d.supplierClaimedAt = this.meta.now
@@ -528,24 +724,7 @@ export const useDemo = defineStore('demo', {
         })
       })
 
-      /* 4) 每段一张检验单，抽样按「本段数量」重算 */
-      const product = this.products.find(p => p.code === splits[0].productCode)
-      const plan = this.planFor(product ? product.categoryId : null)
-      splits.forEach((s, i) => {
-        if (s.productCode !== splits[0].productCode && !this.products.find(p => p.code === s.productCode)) return
-        const sp = samplePlan(s.qty)
-        const iqc = {
-          no: this.nextIqcNo(), date: d.date, arrivalNo: d.no, lineNo: ln, splitNo: i + 1,
-          supplierCode: d.supplierCode, productCode: s.productCode, poNo: s.poNo, poLineNo: s.poLineNo,
-          buyer: '李强', inspector: '待分配', qty: s.qty,
-          sampleQty: sp.n, ac: sp.ac, re: sp.re,
-          planVersion: plan.version, planSource: plan.from,
-          itemsSnapshot: plan.items.map(t => ({ ...t })),
-          status: '待检', result: '待检验', items: [], defectQty: 0, okQty: 0, rate: '—', submitAt: ''
-        }
-        this.iqcOrders.unshift(iqc)
-        s.iqcNo = iqc.no
-      })
+      /* 4) 匹配只做到货分配：质检由采购在采购订单上申请，不再自动生成检验单 */
 
       /* 5) 回写送货行（老字段取第一段，兼容只认 poNo 的地方） */
       line.productCode = splits[0].productCode
@@ -573,7 +752,7 @@ export const useDemo = defineStore('demo', {
       this.learnAlias(d.supplierCode, line.rawName, splits[0].productCode)
       this.refreshDelivery(d)
       this.save()
-      return { blocked: false, splits, iqcs: splits.map(s => this.iqcOrders.find(o => o.no === s.iqcNo)).filter(Boolean) }
+      return { blocked: false, splits, iqcs: [] }
     },
     refreshDelivery(d) {
       const lines = d.lines || []
@@ -606,6 +785,11 @@ export const useDemo = defineStore('demo', {
     /* ---------- 检验 ---------- */
     assignInspector(no, name) {
       const o = this.iqcOrders.find(x => x.no === no)
+      if (o) o.inspector = name
+      this.save()
+    },
+    assignOqcInspector(no, name) {
+      const o = this.oqcOrders.find(x => x.no === no)
       if (o) o.inspector = name
       this.save()
     },
@@ -726,6 +910,12 @@ export const useDemo = defineStore('demo', {
         : (disposition === '退货' ? '已退货' : disposition === '换货' ? '待换货' : '冻结待处理')
       order.submitAt = this.meta.now
       delete order.draft
+      /* 新流程：检验完成才生成 IQC 单号，申请单转已完成 */
+      if (this.iqcOrders.includes(order) && order.requestStatus) {
+        if (!order.inspectNo) order.inspectNo = this.nextIqcNo()
+        order.requestStatus = '已完成'
+        order.completedAt = this.meta.now
+      }
 
       let ex = null
       if (!v.ok) {
@@ -816,14 +1006,17 @@ export const useDemo = defineStore('demo', {
       }
       const wh = this.warehouses.find(w => w.code === warehouseCode)
       if (!wh) return { ok: false, msg: '请选择仓库' }
+      const bin = (wh.bins || []).find(b => b.code === location)
+      const zone = bin ? (wh.zones || []).find(z => z.code === bin.zoneCode) : null
+      const isoZone = !!zone && zone.typeCode === 'ISO'
       if (isolation) {
-        if (wh.code !== 'WH-03') return { ok: false, msg: '冻结批次只能入隔离仓' }
+        if (!isoZone) return { ok: false, msg: '冻结批次只能入隔离区库位' }
       } else if (o.disposition && o.disposition !== '入库') {
         return { ok: false, msg: `处置建议为「${o.disposition}」，不能入库` }
       }
       if (!location || !wh.locations.includes(location)) return { ok: false, msg: '请选择该仓库下的库位' }
-      if (o.result === '不合格' && wh.code !== 'WH-03') {
-        return { ok: false, msg: '不合格批次只能入隔离仓' }
+      if (o.result === '不合格' && !isoZone) {
+        return { ok: false, msg: '不合格批次只能入隔离区库位' }
       }
       const rec = {
         no: this.nextStockNo(),
@@ -844,9 +1037,176 @@ export const useDemo = defineStore('demo', {
       o.stockNo = rec.no
       o.stockAt = this.meta.now
       o.stockLoc = `${wh.name} · ${location}`
+      /* 直接入库时，把该检验单待入库的申请一起闭环，避免两套状态打架 */
+      ;(this.stockRequests || []).filter(r => r.iqcNo === o.no && r.status === '待入库').forEach(r => {
+        r.status = '已入库'
+        r.warehouseCode = rec.warehouseCode
+        r.location = rec.location
+        r.stockNo = rec.no
+        r.confirmedBy = this.currentUser
+        r.confirmedAt = this.meta.now
+      })
       this.save()
       return { ok: true, record: rec }
     },
+
+    /* ---------- 入库申请：质检完成 → 申请入库 → 仓库确认生成入库单 ---------- */
+    nextStockRequestNo() {
+      const base = this.meta.date.replace(/-/g, '')
+      const nums = (this.stockRequests || [])
+        .filter(r => String(r.no).startsWith('RKSQ' + base))
+        .map(r => +String(r.no).slice(-2))
+      return 'RKSQ' + base + String((nums.length ? Math.max(...nums) : 0) + 1).padStart(2, '0')
+    },
+    /* 同一检验单最近的一张入库申请（含已驳回，用于列表展示） */
+    stockRequestOf(iqcNo) {
+      return (this.stockRequests || [])
+        .filter(r => r.iqcNo === iqcNo)
+        .sort((a, b) => String(b.no).localeCompare(String(a.no)))[0] || null
+    },
+    createStockRequest(iqcNo, { qty, remark }) {
+      const o = this.iqcOrders.find(x => x.no === iqcNo)
+      if (!o) return { ok: false, msg: '检验单不存在' }
+      if (!['已放行', '让步放行', '冻结待处理'].includes(o.status)) return { ok: false, msg: '该检验单还不能入库' }
+      const last = this.stockRequestOf(iqcNo)
+      if (last && last.status !== '已驳回') return { ok: false, msg: '已提交入库申请，等待仓库确认' }
+      const n = Number(qty) || 0
+      if (n <= 0) return { ok: false, msg: '入库数量必须大于 0' }
+      const req = {
+        no: this.nextStockRequestNo(), iqcNo,
+        requestNo: o.requestNo || o.no, inspectNo: o.inspectNo || o.no,
+        productCode: o.productCode, qty: n,
+        unit: (this.productsByCode[o.productCode] || {}).unit || '个',
+        requestedBy: this.currentUser, requestedAt: this.meta.now, remark: remark || '',
+        status: '待入库', warehouseCode: '', location: '', stockNo: '',
+        confirmedBy: '', confirmedAt: '', rejectRemark: ''
+      }
+      this.stockRequests.unshift(req)
+      this.save()
+      return { ok: true, request: req }
+    },
+    confirmStockRequest(no, { warehouseCode, location, qty, remark }) {
+      if (!this.can('stock.in')) return { ok: false, msg: '没有入库权限' }
+      const req = (this.stockRequests || []).find(r => r.no === no)
+      if (!req || req.status !== '待入库') return { ok: false, msg: '入库申请不存在或已处理' }
+      const o = this.iqcOrders.find(x => x.no === req.iqcNo)
+      if (!o) return { ok: false, msg: '检验单不存在' }
+      const r = this.stockIn(o.no, { warehouseCode, location, qty: qty || req.qty, remark: remark || req.remark })
+      if (!r.ok) return r
+      return { ok: true, request: req, record: r.record }
+    },
+    rejectStockRequest(no, remark) {
+      if (!this.can('stock.in')) return { ok: false, msg: '没有入库权限' }
+      const req = (this.stockRequests || []).find(r => r.no === no)
+      if (!req || req.status !== '待入库') return { ok: false, msg: '入库申请不存在或已处理' }
+      if (!(remark || '').trim()) return { ok: false, msg: '请填写驳回意见' }
+      req.status = '已驳回'
+      req.confirmedBy = this.currentUser
+      req.confirmedAt = this.meta.now
+      req.rejectRemark = remark.trim()
+      this.save()
+      return { ok: true }
+    },
+
+    /* ---------- 仓库主数据 ---------- */
+    nextWarehouseNo() {
+      const nums = this.warehouses.map(w => +String(w.code).replace(/\D/g, '')).filter(n => n > 0)
+      return 'CK' + String((nums.length ? Math.max(...nums) : 0) + 1).padStart(5, '0')
+    },
+    /* locations 是入库弹窗在用的扁平库位列表：库位变化后同步 */
+    syncWarehouseLocations(w) {
+      if (!w) return
+      w.locations = (w.bins || []).filter(b => b.status !== '停用').map(b => b.code)
+    },
+    zoneOf(warehouseCode, zoneCode) {
+      const w = this.warehouses.find(x => x.code === warehouseCode)
+      return w ? (w.zones || []).find(z => z.code === zoneCode) || null : null
+    },
+    addWarehouse(data) {
+      const w = {
+        code: this.nextWarehouseNo(),
+        name: (data.name || '').trim(),
+        short: (data.short || '').trim(),
+        type: data.type || '普通仓',
+        category: data.category || '综合仓',
+        allowNegative: !!data.allowNegative,
+        enableLocation: data.enableLocation !== false,
+        manager: data.manager || '', phone: data.phone || '', tel: data.tel || '',
+        region: data.region || '', address: data.address || '', remark: data.remark || '',
+        status: '启用', zones: [], bins: [], locations: []
+      }
+      this.warehouses.push(w)
+      this.save()
+      return w
+    },
+    updateWarehouse(code, patch) {
+      const w = this.warehouses.find(x => x.code === code)
+      if (!w) return null
+      Object.assign(w, patch)
+      this.save()
+      return w
+    },
+    addZone(warehouseCode, typeCode) {
+      const w = this.warehouses.find(x => x.code === warehouseCode)
+      const t = (this.dicts.zoneType || []).find(z => z.code === typeCode)
+      if (!w || !t) return { ok: false, msg: '仓库或库区类型不存在' }
+      if ((w.zones || []).some(z => z.typeCode === typeCode)) return { ok: false, msg: '该库区已启用' }
+      w.zones.push({ code: w.code + '-' + typeCode, typeCode, name: t.name, desc: t.desc, status: '启用' })
+      this.save()
+      return { ok: true }
+    },
+    toggleZone(warehouseCode, zoneCode) {
+      const z = this.zoneOf(warehouseCode, zoneCode)
+      if (!z) return null
+      z.status = z.status === '启用' ? '停用' : '启用'
+      this.save()
+      return z
+    },
+    removeZone(warehouseCode, zoneCode) {
+      const w = this.warehouses.find(x => x.code === warehouseCode)
+      if (!w) return { ok: false, msg: '仓库不存在' }
+      if ((w.bins || []).some(b => b.zoneCode === zoneCode)) return { ok: false, msg: '库区下还有库位，不能删除' }
+      w.zones = (w.zones || []).filter(z => z.code !== zoneCode)
+      this.save()
+      return { ok: true }
+    },
+    addBin(warehouseCode, { code, name, zoneCode, remark }) {
+      const w = this.warehouses.find(x => x.code === warehouseCode)
+      if (!w) return { ok: false, msg: '仓库不存在' }
+      const c = (code || '').trim()
+      if (!c) return { ok: false, msg: '库位编码必填' }
+      if ((w.bins || []).some(b => b.code === c)) return { ok: false, msg: '库位编码已存在' }
+      if (!(w.zones || []).some(z => z.code === zoneCode)) return { ok: false, msg: '请选择所属库区' }
+      w.bins.push({ code: c, name: (name || '').trim() || c, zoneCode, remark: remark || '', status: '启用' })
+      this.syncWarehouseLocations(w)
+      this.save()
+      return { ok: true }
+    },
+    updateBin(warehouseCode, oldCode, { code, name, zoneCode, remark, status }) {
+      const w = this.warehouses.find(x => x.code === warehouseCode)
+      const b = w && (w.bins || []).find(x => x.code === oldCode)
+      if (!b) return { ok: false, msg: '库位不存在' }
+      const c = (code || '').trim()
+      if (!c) return { ok: false, msg: '库位编码必填' }
+      if (c !== oldCode && w.bins.some(x => x.code === c)) return { ok: false, msg: '库位编码已存在' }
+      if (!(w.zones || []).some(z => z.code === zoneCode)) return { ok: false, msg: '请选择所属库区' }
+      Object.assign(b, { code: c, name: (name || '').trim() || c, zoneCode, remark: remark || '', status: status || '启用' })
+      this.syncWarehouseLocations(w)
+      this.save()
+      return { ok: true }
+    },
+    removeBin(warehouseCode, code) {
+      const w = this.warehouses.find(x => x.code === warehouseCode)
+      if (!w) return { ok: false, msg: '仓库不存在' }
+      if (this.stocks.some(st => st.warehouseCode === warehouseCode && st.location === code)) {
+        return { ok: false, msg: '该库位已有库存流水，不能删除' }
+      }
+      w.bins = (w.bins || []).filter(b => b.code !== code)
+      this.syncWarehouseLocations(w)
+      this.save()
+      return { ok: true }
+    },
+
     /* 异常 → 链路追溯 */
     traceOf(exception) {
       const product = this.productsByCode[exception.productCode] || {}

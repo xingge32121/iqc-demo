@@ -2,6 +2,7 @@
 import { computed, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useDemo } from '../../store/demo.js'
+import RowActions from '../../components/RowActions.vue'
 
 const d = useDemo()
 
@@ -147,7 +148,7 @@ const groupsOf = (g) => d.itemTemplates.filter(t => t.group === g)
         </el-table-column>
         <el-table-column label="操作" width="82" fixed="right">
           <template #default="{ row }">
-            <el-button size="small" :disabled="!d.can('config.edit')" @click="openConfig(row)">配置</el-button>
+            <RowActions :actions="[{ key: 'config', label: '配置', icon: 'SetUp' }]" @command="openConfig(row)" />
           </template>
         </el-table-column>
       </el-table>

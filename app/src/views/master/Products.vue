@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useDemo } from '../../store/demo.js'
+import RowActions from '../../components/RowActions.vue'
 import ProductThumb from '../../components/ProductThumb.vue'
 
 const d = useDemo()
@@ -80,8 +81,10 @@ async function sync () {
         </el-table-column>
         <el-table-column label="操作" width="120">
           <template #default>
-            <el-button size="small" link type="primary">查看</el-button>
-            <el-button size="small" link type="primary">编辑</el-button>
+            <RowActions :actions="[
+              { key: 'view', label: '查看', icon: 'View' },
+              { key: 'edit', label: '编辑', icon: 'Edit' }
+            ]" />
           </template>
         </el-table-column>
       </el-table>

@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useDemo } from '../../store/demo.js'
+import RowActions from '../../components/RowActions.vue'
 
 const d = useDemo()
 const syncing = ref(false)
@@ -68,7 +69,7 @@ async function sync () {
         </el-table-column>
         <el-table-column label="操作" width="88">
           <template #default>
-            <el-button size="small" link type="primary">关联属性组</el-button>
+            <RowActions :actions="[{ key: 'attr', label: '关联属性组', icon: 'SetUp' }]" />
           </template>
         </el-table-column>
       </el-table>

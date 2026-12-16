@@ -14,19 +14,40 @@ const form = reactive({ warehouseCode: '', location: '', qty: 0, remark: '' })
 
 const wh = computed(() => d.warehouses.find(w => w.code === form.warehouseCode) || null)
 const product = computed(() => (props.order ? d.productsByCode[props.order.productCode] : null))
-/* 冻结批次：隔离入库，只能进隔离仓 */
+/* 冻结批次：隔离入库，只能进隔离区 */
 const isolation = computed(() => !!props.order && props.order.status === '冻结待处理')
+/* 冻结 / 不合格：仓库和库位都锁定在隔离区 */
+const isoLock = computed(() => isolation.value || (!!props.order && props.order.result === '不合格'))
+const zoneOfBin = (b) => (wh.value ? (wh.value.zones || []).find(z => z.code === b.zoneCode) : null)
+const locationOptions = computed(() => {
+  const w = wh.value
+  if (!w) return []
+  const bins = (w.bins || []).filter(b => b.status !== '停用')
+  if (isoLock.value) return bins.filter(b => (zoneOfBin(b) || {}).typeCode === 'ISO')
+  return bins.filter(b => (zoneOfBin(b) || {}).typeCode !== 'ISO')
+})
 
 function init () {
   const o = props.order
-  form.warehouseCode = (isolation.value || (o && o.result === '不合格')) ? 'WH-03' : 'WH-01'
+  const lock = isolation.value || (o && o.result === '不合格')
+  /* 隔离入库默认找第一个带隔离区的仓库，普通入库默认第一个启用仓库 */
+  const target = lock
+    ? (d.warehouses.find(w => (w.zones || []).some(z => z.typeCode === 'ISO' && z.status !== '停用')) || d.warehouses[0])
+    : (d.warehouses.find(w => w.status !== '停用') || d.warehouses[0])
+  form.warehouseCode = target ? target.code : ''
   form.location = ''
+  if (lock && target) {
+    const zone = (target.zones || []).find(z => z.typeCode === 'ISO' && z.status !== '停用')
+    const bin = zone && (target.bins || []).find(b => b.zoneCode === zone.code && b.status !== '停用')
+    form.location = bin ? bin.code : ''
+  }
   form.qty = o ? o.qty : 0
   form.remark = ''
 }
+/* 用户手动换仓库时清空库位；隔离场景仓库锁定，不触发 */
+function onWarehouseChange () { form.location = '' }
 
 watch(() => props.modelValue, v => { if (v) init() })
-watch(() => form.warehouseCode, () => { form.location = '' })
 
 function submit () {
   if (!form.warehouseCode) return ElMessage.warning('请选择仓库')
@@ -58,16 +79,16 @@ function submit () {
 
       <el-form label-width="76px" size="small">
         <el-form-item label="仓库" required>
-          <el-select v-model="form.warehouseCode" style="width:100%" :disabled="isolation">
+          <el-select v-model="form.warehouseCode" style="width:100%" :disabled="isoLock" @change="onWarehouseChange">
             <el-option v-for="w in d.warehouses" :key="w.code" :label="w.name" :value="w.code">
               <span>{{ w.name }}</span>
-              <span class="tiny muted2" style="float:right">{{ w.code }} · {{ w.locations.length }} 个库位</span>
+              <span class="tiny muted2" style="float:right">{{ w.code }} · {{ (w.locations || []).length }} 个库位</span>
             </el-option>
           </el-select>
         </el-form-item>
         <el-form-item label="库位" required>
           <el-select v-model="form.location" style="width:100%" placeholder="选择库位" filterable>
-            <el-option v-for="l in (wh ? wh.locations : [])" :key="l" :label="l" :value="l" />
+            <el-option v-for="b in locationOptions" :key="b.code" :label="`${b.code} · ${(zoneOfBin(b) || {}).name || ''}`" :value="b.code" />
           </el-select>
         </el-form-item>
         <el-form-item label="入库数量">
@@ -80,10 +101,10 @@ function submit () {
       </el-form>
 
       <div v-if="isolation" class="si-warn">
-        冻结批次只能入「隔离仓」，未处置前不得领用。
+        冻结批次只能入「隔离区」库位，未处置前不得领用。
       </div>
       <div v-else-if="order.result === '不合格'" class="si-warn">
-        不合格批次只能入「隔离仓」，未处置前不得领用。
+        不合格批次只能入「隔离区」库位，未处置前不得领用。
       </div>
       <div v-else class="tiny muted2">
         入库后检验单状态变为「已入库」，库存流水记录入库单号、仓库、库位和来源检验单。

@@ -2,6 +2,7 @@
 import { computed, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useDemo } from '../../store/demo.js'
+import RowActions from '../../components/RowActions.vue'
 import TraceTimeline from '../../components/TraceTimeline.vue'
 
 const d = useDemo()
@@ -47,6 +48,11 @@ function saveDispose () {
 
 const sevCls = s => ({ CR: 'b-ng', MA: 'b-warn', MI: 'b-info' }[s] || 'b-gray')
 const concCls = c => (c === '已闭环' ? 'b-ok' : 'b-warn')
+
+/* 操作列：统一进「···」 */
+const rowActions = () => (d.can('exception.dispose')
+  ? [{ key: 'dispose', label: '处置', icon: 'EditPen' }]
+  : [])
 </script>
 
 <template>
@@ -108,7 +114,7 @@ const concCls = c => (c === '已闭环' ? 'b-ok' : 'b-warn')
         </el-table-column>
         <el-table-column label="操作" width="80" fixed="right">
           <template #default="{ row }">
-            <el-button size="small" type="primary" plain :disabled="!d.can('exception.dispose')" @click.stop="openDispose(row)">处置</el-button>
+            <RowActions :actions="rowActions(row)" @command="openDispose(row)" />
           </template>
         </el-table-column>
         <template #empty>

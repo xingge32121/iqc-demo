@@ -15,14 +15,6 @@ onMounted(() => {
   }
 })
 
-const roles = [
-  { value: 'purchase', label: '采购员' },
-  { value: 'warehouse', label: '仓库员' },
-  { value: 'inspector', label: '质检员' },
-  { value: 'manager', label: '质量经理' },
-  { value: 'admin', label: '管理员' }
-]
-
 const menus = [
   {
     group: '概览',
@@ -32,18 +24,23 @@ const menus = [
     group: '采购协同',
     items: [
       { path: '/purchase/orders', icon: 'Document', label: '采购订单' },
-      { path: '/warehouse/arrival', icon: 'Van', label: '送货单登记' },
       { path: '/purchase/match', icon: 'Connection', label: '到货匹配', badge: () => d.pendingDeliveries, tone: 'warn' },
       { path: '/purchase/arrival-lines', icon: 'Tickets', label: '到货明细', badge: () => d.pendingLines.length },
       { path: '/purchase/receiving', icon: 'CircleClose', label: '收货异常', badge: () => d.openReceivingExceptions }
     ]
   },
   {
+    group: '仓库管理',
+    items: [
+      { path: '/warehouse/arrival', icon: 'Van', label: '到货登记' }
+    ]
+  },
+  {
     group: '质量检验',
     items: [
-      { path: '/iqc/list', icon: 'List', label: '入库检验', badge: () => d.pendingIqc.length },
-      { path: '/oqc/list', icon: 'Box', label: '出货检验', badge: () => d.oqcOrders.filter(o => o.status === '待检').length, tone: 'warn' },
+      { path: '/inspection/request', icon: 'List', label: '待质检', badge: () => d.iqcOrders.filter(o => o.requestStatus === '已审核' && o.status === '待检').length, tone: 'warn' },
       { path: '/iqc/mobile', icon: 'Cellphone', label: '手机端检验', badge: () => d.pendingIqc.length, tone: 'warn' },
+      { path: '/inspection/done', icon: 'CircleCheck', label: '质检完成' },
       { path: '/quality/exceptions', icon: 'Warning', label: '异常台账', badge: () => d.openExceptions.length }
     ]
   },
@@ -58,6 +55,7 @@ const menus = [
     group: '主数据',
     items: [
       { path: '/master/suppliers', icon: 'OfficeBuilding', label: '供应商' },
+      { path: '/master/warehouses', icon: 'House', label: '仓库' },
       { path: '/master/categories', icon: 'Files', label: '产品类目' },
       { path: '/master/products', icon: 'Box', label: '产品' }
     ]
@@ -66,9 +64,12 @@ const menus = [
 
 const active = computed(() => {
   if (route.path.startsWith('/iqc/mobile')) return '/iqc/mobile'
-  if (route.path.startsWith('/iqc/inspect')) return '/iqc/list'
-  if (route.path.startsWith('/oqc/inspect')) return '/oqc/list'
+  if (route.path.startsWith('/inspection/done')) return '/inspection/done'
+  if (route.path.startsWith('/inspection/request')) return '/inspection/request'
+  if (route.path.startsWith('/inspection/list')) return '/inspection/request'
+  if (route.path.startsWith('/iqc/inspect') || route.path.startsWith('/oqc/inspect')) return '/inspection/request'
   if (route.path.startsWith('/purchase/orders')) return '/purchase/orders'
+  if (route.path.startsWith('/warehouse/arrival')) return '/warehouse/arrival'
   return route.path
 })
 
@@ -103,10 +104,11 @@ async function reset () {
         <span class="tiny" style="opacity:.7">· ERP 同步 {{ d.meta.syncedAt }}</span>
       </div>
       <div class="role">
-        <span>角色</span>
-        <el-select v-model="d.role" size="small" style="width:110px">
-          <el-option v-for="r in roles" :key="r.value" :label="r.label" :value="r.value" />
+        <span>登录人</span>
+        <el-select :model-value="d.user" size="small" style="width:110px" @change="d.setUser">
+          <el-option v-for="p in d.staff || []" :key="p.name" :label="p.name" :value="p.name" />
         </el-select>
+        <span class="b b-gray" style="margin-left:6px">{{ d.currentAccount ? d.currentAccount.role : d.role }}</span>
       </div>
       <el-button size="small" @click="reset">
         <el-icon><RefreshLeft /></el-icon> 重置

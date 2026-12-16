@@ -2,6 +2,7 @@
 import { reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useDemo } from '../../store/demo.js'
+import RowActions from '../../components/RowActions.vue'
 
 const d = useDemo()
 
@@ -56,6 +57,15 @@ function delItem (it) {
     const r = d.deleteTemplate(it.code)
     if (r.ok) ElMessage.success('已删除')
   }).catch(() => {})
+}
+
+/* 操作列：统一进「···」 */
+const itemActions = () => (d.can('config.edit')
+  ? [{ key: 'edit', label: '编辑', icon: 'Edit' }, { key: 'del', label: '删除', icon: 'Delete', danger: true }]
+  : [])
+function onItemAction (k, row) {
+  if (k === 'edit') openItem(row)
+  else if (k === 'del') delItem(row)
 }
 </script>
 
@@ -114,8 +124,7 @@ function delItem (it) {
             </el-table-column>
             <el-table-column label="操作" width="108">
               <template #default="{ row }">
-                <el-button size="small" link type="primary" :disabled="!d.can('config.edit')" @click="openItem(row)">编辑</el-button>
-                <el-button size="small" link type="danger" :disabled="!d.can('config.edit')" @click="delItem(row)">删除</el-button>
+                <RowActions :actions="itemActions(row)" @command="k => onItemAction(k, row)" />
               </template>
             </el-table-column>
           </el-table>

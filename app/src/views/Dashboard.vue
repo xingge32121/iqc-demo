@@ -134,7 +134,7 @@ function openOrder (o) {
     <span class="desc">数据随检验动作实时变化 · 基线为近 6 个月经营数据</span>
     <span class="spacer" />
     <el-button size="small" @click="router.push('/quality/exceptions')">异常台账</el-button>
-    <el-button size="small" type="primary" @click="router.push('/iqc/list')">去检验</el-button>
+    <el-button size="small" type="primary" @click="router.push('/inspection/request?kind=IQC')">去检验</el-button>
   </div>
 
   <div class="stats">

@@ -80,11 +80,13 @@ const diff = computed(() => lineQty.value - assigned.value)
 const anchor = computed(() => picked.value[0] || null)
 const overRows = computed(() => picked.value.filter(c => (Number(qty[c.key]) || 0) > c.avail))
 
-/* 已开检 / 旧数据 → 锁死，不许重分配 */
+/* 已开检 / 已申请质检 / 旧数据 → 锁死，不许重分配 */
 const locked = computed(() => {
   const l = line.value
   if (!l) return true
   if (l.matchStatus === '已匹配' && !(l.splits && l.splits.length)) return true
+  if ((l.splits || []).some(s => d.iqcOrders.some(o =>
+    o.requestStatus && o.requestStatus !== '已驳回' && o.poNo === s.poNo && o.poLineNo === s.poLineNo))) return true
   return (l.splits || []).some(s => {
     const o = d.iqcOrders.find(x => x.no === s.iqcNo)
     return o && (o.status !== '待检' || o.draft)
@@ -94,6 +96,10 @@ const lockReason = computed(() => {
   const l = line.value
   if (!l) return ''
   if (l.matchStatus === '已匹配' && !(l.splits && l.splits.length)) return '这是升级前的老数据，点顶部「重置」后可重新分配'
+  if ((l.splits || []).some(s => d.iqcOrders.some(o =>
+    o.requestStatus && o.requestStatus !== '已驳回' && o.poNo === s.poNo && o.poLineNo === s.poLineNo))) {
+    return '该订单行已申请质检，分配已锁定；如需调整请先撤回申请单'
+  }
   const os = (l.splits || []).map(s => d.iqcOrders.find(x => x.no === s.iqcNo)).filter(Boolean)
   if (os.some(o => o.draft)) return '这一段已在手机端录了草稿，分配已锁定；如需调整请先作废检验单'
   if (os.some(o => o.status !== '待检')) return '这一段已开始检验，分配已锁定；如需调整请先作废检验单'
@@ -352,7 +358,7 @@ async function submit () {
             <el-button size="small" @click="emit('update:modelValue', false)">取消</el-button>
             <el-button size="small" text type="primary" @click="grasp">建临时料号</el-button>
             <el-button size="small" type="primary" :disabled="!canSubmit" @click="submit">
-              确认匹配{{ picked.length > 1 ? '（生成 ' + picked.length + ' 张检验单）' : '并生成检验单' }}
+              确认匹配{{ picked.length > 1 ? '（' + picked.length + ' 行）' : '' }}
             </el-button>
           </div>
         </div>

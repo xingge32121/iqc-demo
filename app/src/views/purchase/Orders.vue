@@ -58,6 +58,11 @@ const relatedLinesOf = (dv) => (dv.lines || []).filter(l =>
 )
 
 /* 到货 / 检验 / 入库链路：按订单行把每段到货展开 */
+const requestOf = (poNo, poLineNo) => {
+  const list = d.iqcOrders.filter(o => o.poNo === poNo && o.poLineNo === poLineNo)
+  return list.find(o => o.requestStatus && o.requestStatus !== '已驳回') ||
+    list.find(o => o.requestStatus === '已驳回') || list[0] || null
+}
 const arrivalSegments = computed(() => {
   if (!detail.value) return []
   const out = []
@@ -67,9 +72,9 @@ const arrivalSegments = computed(() => {
       : (l.poNo ? [{ poNo: l.poNo, poLineNo: l.poLineNo, qty: l.qty, iqcNo: '' }] : [])
     segs.forEach(s => {
       if (s.poNo !== detail.value.no) return
-      const iqc = d.iqcOrders.find(o => o.no === s.iqcNo) ||
+      const req = requestOf(s.poNo, s.poLineNo) ||
         d.iqcOrders.find(o => o.arrivalNo === dv.no && o.lineNo === l.ln) || null
-      const stocked = d.stocks.filter(st => st.iqcNo === (iqc ? iqc.no : '')).reduce((n, st) => n + (+st.qty || 0), 0)
+      const stocked = d.stocks.filter(st => st.iqcNo === (req ? req.no : '')).reduce((n, st) => n + (+st.qty || 0), 0)
       const poLine = detail.value.lines.find(x => x.ln === s.poLineNo)
       const price = poLine ? poLine.price : (l.price || 0)
       out.push({
@@ -80,8 +85,13 @@ const arrivalSegments = computed(() => {
         lot: l.lot || '',
         qty: +s.qty || 0,
         amount: +((+s.qty || 0) * price).toFixed(2),
-        iqcNo: iqc ? iqc.no : '',
-        iqcStatus: iqc ? iqc.status : '未开检',
+        iqcNo: req ? (req.inspectNo || req.no) : '',
+        iqcStatus: req
+          ? (req.requestStatus === '待审核' ? '待审核'
+            : req.requestStatus === '已驳回' ? '已驳回'
+              : req.requestStatus === '已完成' ? req.status
+                : req.status)
+          : '未申请',
         stocked
       })
     })
@@ -91,7 +101,12 @@ const arrivalSegments = computed(() => {
 const stockedTotal = computed(() => arrivalSegments.value.reduce((n, s) => n + s.stocked, 0))
 const segmentsOfLine = (ln) => arrivalSegments.value.filter(s => s.poLineNo === ln)
 const stockedOfLine = (ln) => segmentsOfLine(ln).reduce((n, s) => n + s.stocked, 0)
-const statusB = s => ({ 待检: 'b-warn', 已放行: 'b-ok', 已入库: 'b-info', 让步放行: 'b-info', 冻结待处理: 'b-ng', 已退货: 'b-gray' }[s] || 'b-gray')
+const statusB = s => ({
+  待检: 'b-warn', 待审核: 'b-warn', 已驳回: 'b-ng', 未申请: 'b-gray',
+  已放行: 'b-ok', 已入库: 'b-info', 让步放行: 'b-info', 冻结待处理: 'b-ng', 已退货: 'b-gray'
+}[s] || 'b-gray')
+
+/* ---------- 申请质检：按订单行申请，申请单由采购经理审核 ---------- */
 
 function open (row) {
   router.push('/purchase/orders/' + row.no)
@@ -241,10 +256,10 @@ const money = n => (n || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, 
                 <el-table-column label="本批金额" width="96" align="right">
                   <template #default="{ row: s }">¥{{ money(s.amount) }}</template>
                 </el-table-column>
-                <el-table-column label="检验单号" width="132">
+                <el-table-column label="申请/检验单号" width="140">
                   <template #default="{ row: s }"><span class="mono tiny">{{ s.iqcNo || '—' }}</span></template>
                 </el-table-column>
-                <el-table-column label="检验状态" width="92">
+                <el-table-column label="质检状态" width="92">
                   <template #default="{ row: s }"><span class="b" :class="statusB(s.iqcStatus)">{{ s.iqcStatus }}</span></template>
                 </el-table-column>
                 <el-table-column prop="stocked" label="本批合格入库" width="100" align="right" />
@@ -273,6 +288,9 @@ const money = n => (n || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, 
           <template #default="{ row }">
             <span :class="row.arrivedQty >= row.qty ? 'ok-txt' : 'warn-txt'">{{ row.arrivedQty || 0 }}</span>
           </template>
+        </el-table-column>
+        <el-table-column label="已申请" width="70" align="right">
+          <template #default="{ row }">{{ d.poLineRequested(detail.no, row.ln) }}</template>
         </el-table-column>
         <el-table-column label="已入库" width="70" align="right">
           <template #default="{ row }">{{ stockedOfLine(row.ln) }}</template>

@@ -1,12 +1,15 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useDemo } from '../../store/demo.js'
 import DeliveryNote from '../../components/DeliveryNote.vue'
 import ProductThumb from '../../components/ProductThumb.vue'
 import MatchDialog from '../../components/MatchDialog.vue'
 import SourceConfirmDialog from '../../components/SourceConfirmDialog.vue'
+import ApplyInspectionDialog from '../../components/ApplyInspectionDialog.vue'
+import RowActions from '../../components/RowActions.vue'
+import { deliveryQcSummary, lineQcState } from '../../domain/inspection.js'
 
 const d = useDemo()
 const route = useRoute()
@@ -20,7 +23,24 @@ const list = computed(() => [...d.deliveries]
   .sort((a, b) => String(b.date).localeCompare(String(a.date))))
 const filter = ref('all')
 const countOf = (st) => list.value.filter(x => x.status === st).length
-const viewList = computed(() => (filter.value === 'all' ? list.value : list.value.filter(x => x.status === filter.value)))
+/* 质检进度：主表汇总，不写回单据状态 */
+const qcFilter = ref('all')
+const qcOf = (dv) => deliveryQcSummary(dv, d.iqcOrders)
+/* 可申请的行：已匹配、未申请、且不是历史检验单 */
+const applyableOf = (dv) => qcOf(dv).lines.filter(x => x.key === 'none' && x.line.poNo).length
+const qcMatch = (dv) => {
+  const s = qcOf(dv)
+  if (qcFilter.value === 'all') return true
+  if (qcFilter.value === 'none') return s.applied === 0
+  if (qcFilter.value === 'applied') return s.applied > 0 && s.done < s.total
+  if (qcFilter.value === 'doing') return s.doing > 0
+  if (qcFilter.value === 'rejected') return s.rejected > 0
+  if (qcFilter.value === 'done') return s.total > 0 && s.done === s.total
+  return true
+}
+const viewList = computed(() => list.value
+  .filter(x => filter.value === 'all' || x.status === filter.value)
+  .filter(qcMatch))
 
 /* 有 ?no= 就是详情，没有就是列表 */
 const detail = computed(() => !!route.query.no)
@@ -80,16 +100,92 @@ function openMatch (row) {
 }
 
 function onMatched (r) {
-  const list = r.iqcs || []
-  if (!list.length) return ElMessage.warning('没有生成检验单')
+  const list = r.splits || []
   ElMessage.success(list.length > 1
-    ? `已拆成 ${list.length} 张检验单：${list.map(x => x.no).join('、')}`
-    : `已匹配并生成检验单 ${list[0].no}`)
+    ? `已匹配到 ${list.length} 张采购订单行，请到采购订单申请质检`
+    : '已匹配到采购订单，请到采购订单申请质检')
 }
 
 const iqcStatus = (s) => (d.iqcOrders.find(o => o.no === s.iqcNo) || {}).status
+/* ---------- 申请质检：行级 / 整单 ---------- */
+const applyOpen = ref(false)
+const applyDeliveryNo = ref('')
+const applyLineNo = ref(null)
+function openApply (dv, ln = null) {
+  applyDeliveryNo.value = dv.no
+  applyLineNo.value = ln
+  applyOpen.value = true
+}
+const canApplyLine = (l) => {
+  if (!current.value || !l.poNo) return false
+  const st = lineQcState(current.value, l, d.iqcOrders)
+  return st.key === 'none'
+}
+
+/* ---------- 列表上直接审核待审核的申请单 ---------- */
+const auditOpen = ref(false)
+const auditDelivery = ref(null)
+const auditDocs = computed(() => {
+  if (!auditDelivery.value) return []
+  const seen = new Set()
+  return deliveryQcSummary(auditDelivery.value, d.iqcOrders).lines
+    .filter(x => x.key === 'pending' && x.req)
+    .map(x => x.req)
+    .filter(o => { if (seen.has(o.no)) return false; seen.add(o.no); return true })
+})
+function openAudit (dv) {
+  auditDelivery.value = dv
+  auditOpen.value = true
+}
+/* 操作列：多按钮收进「···」 */
+function listActions (dv) {
+  const acts = [{ key: 'open', label: dv.status === '已匹配' ? '查看' : '进入匹配', icon: 'View' }]
+  if (d.can('inspection.request') && applyableOf(dv) > 0) acts.push({ key: 'apply', label: '申请质检', icon: 'DocumentAdd' })
+  if (d.can('inspection.audit') && qcOf(dv).pending > 0) acts.push({ key: 'audit', label: '审核 ' + qcOf(dv).pending, icon: 'Check' })
+  return acts
+}
+function onListAction (k, dv) {
+  if (k === 'open') openDelivery(dv)
+  else if (k === 'apply') openApply(dv)
+  else if (k === 'audit') openAudit(dv)
+}
+function lineActions (row) {
+  const acts = []
+  if (row.line.matchStatus !== '已匹配') {
+    if (d.can('arrival.match')) acts.push({ key: 'match', label: '匹配', icon: 'Connection' })
+  } else {
+    if (d.can('arrival.match') && canAdjust(row.line)) acts.push({ key: 'adjust', label: '调整', icon: 'Edit' })
+    if (d.can('inspection.request') && canApplyLine(row.line)) acts.push({ key: 'apply', label: '申请质检', icon: 'DocumentAdd' })
+  }
+  return acts
+}
+function onLineAction (k, row) {
+  if (k === 'match' || k === 'adjust') openMatch(row)
+  else if (k === 'apply') openApply(current.value, row.line.ln)
+}
+function approveDoc (o) {
+  const r = d.auditInspectionRequest(o.no, { approve: true, remark: '' })
+  if (!r.ok) return ElMessage.warning(r.msg)
+  ElMessage.success(`${o.no} 已审核通过，进入待质检`)
+  if (!auditDocs.value.length) auditOpen.value = false
+}
+async function rejectDoc (o) {
+  try {
+    const { value } = await ElMessageBox.prompt('驳回后申请人可修改重提。', '驳回 ' + o.no, {
+      confirmButtonText: '驳回', cancelButtonText: '取消', inputPlaceholder: '驳回意见（必填）'
+    })
+    const r = d.auditInspectionRequest(o.no, { approve: false, remark: value })
+    if (!r.ok) return ElMessage.warning(r.msg)
+    ElMessage.success(`${o.no} 已驳回`)
+    if (!auditDocs.value.length) auditOpen.value = false
+  } catch (e) { /* 取消 */ }
+}
+
 const canAdjust = (line) => !!(line.splits && line.splits.length) &&
   line.splits.every(s => {
+    /* 已申请质检（待审核及之后）的订单行锁定，不能重新分配 */
+    if (d.iqcOrders.some(o => o.requestStatus && o.requestStatus !== '已驳回' && o.poNo === s.poNo && o.poLineNo === s.poLineNo)) return false
+    if (!s.iqcNo) return true
     const o = d.iqcOrders.find(x => x.no === s.iqcNo)
     return o && o.status === '待检' && !o.draft
   })
@@ -130,6 +226,14 @@ const sourceDialog = ref(false)
           <el-radio-button value="部分匹配">部分匹配 {{ countOf('部分匹配') }}</el-radio-button>
           <el-radio-button value="已匹配">已匹配 {{ countOf('已匹配') }}</el-radio-button>
         </el-radio-group>
+        <el-select v-model="qcFilter" size="small" style="width:112px">
+          <el-option value="all" label="质检：全部" />
+          <el-option value="none" label="未申请" />
+          <el-option value="applied" label="已申请" />
+          <el-option value="doing" label="检验中" />
+          <el-option value="rejected" label="有驳回" />
+          <el-option value="done" label="已完成" />
+        </el-select>
       </div>
       <div class="panel-b flush">
         <el-table :data="viewList" size="small" @row-click="openDelivery">
@@ -177,11 +281,18 @@ const sourceDialog = ref(false)
               <span class="b" :class="statusCls(row.status)">{{ row.status }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="110" fixed="right">
+          <el-table-column label="质检" width="184">
             <template #default="{ row }">
-              <el-button size="small" type="primary" plain @click.stop="openDelivery(row)">
-                {{ row.status === '已匹配' ? '查看' : '进入匹配' }}
-              </el-button>
+              <span class="b" :class="qcOf(row).cls">{{ qcOf(row).text }}</span>
+              <div class="tiny muted2">已申请 {{ qcOf(row).applied }}/{{ qcOf(row).total }} · 完成 {{ qcOf(row).done }}</div>
+              <div class="qc-dots">
+                <i v-for="(x, i) in qcOf(row).lines" :key="i" :class="'qc-' + x.key" :title="`第 ${x.line.ln} 行：${x.text}`" />
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="90" fixed="right">
+            <template #default="{ row }">
+              <RowActions :actions="listActions(row)" @command="k => onListAction(k, row)" />
             </template>
           </el-table-column>
         </el-table>
@@ -254,7 +365,8 @@ const sourceDialog = ref(false)
           </el-button>
         </div>
         <div v-else-if="doneCount === matchableCount && matchableCount > 0">
-          <el-button size="small" type="primary" @click="router.push('/iqc/list')">去检验 →</el-button>
+          <el-button v-if="applyableOf(current) > 0" size="small" type="primary" @click="openApply(current)">申请质检 →</el-button>
+          <span v-else class="chip gray">质检已处理</span>
         </div>
       </div>
     </div>
@@ -338,29 +450,18 @@ const sourceDialog = ref(false)
                 <span v-else class="muted2 tiny">—</span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="94" fixed="right">
+            <el-table-column label="操作" width="90" fixed="right">
               <template #default="{ row }">
-                <el-button
-                  v-if="row.line.matchStatus !== '已匹配'"
-                  size="small" type="primary" plain
-                  :disabled="!d.can('arrival.match')"
-                  @click="openMatch(row)"
-                >匹配</el-button>
-                <el-button
-                  v-else-if="row.line.matchStatus === '已匹配' && canAdjust(row.line)"
-                  size="small" text type="primary"
-                  :disabled="!d.can('arrival.match')"
-                  @click="openMatch(row)"
-                >调整</el-button>
-                <span v-else class="tiny ok-txt"><el-icon><CircleCheck /></el-icon> 完成</span>
+                <RowActions :actions="lineActions(row)" @command="k => onLineAction(k, row)" />
+                <span v-if="!lineActions(row).length && row.line.matchStatus === '已匹配'" class="tiny ok-txt"><el-icon><CircleCheck /></el-icon></span>
               </template>
             </el-table-column>
           </el-table>
         </div>
         <div class="panel-b" style="border-top:1px solid var(--line);background:#fafbfc">
           <div class="tiny muted2">
-            匹配成功后：① 收货数量回写到采购订单行 →「已到货」；② 自动按产品类目方案生成 IQC 检验单。
-            <b class="ok-txt">一行货超过单张订单待收时，可在弹窗里勾多行拆开，各生成一张检验单。</b>
+            匹配成功后：① 收货数量回写到采购订单行 →「已到货」；② 质检由采购在这里或到货明细「申请质检」发起。
+            <b class="ok-txt">一行货超过单张订单待收时，可在弹窗里勾多行拆开。</b>
           </div>
         </div>
       </div>
@@ -371,6 +472,7 @@ const sourceDialog = ref(false)
 
   <!-- 来源待确认：采购确认来源 -->
   <SourceConfirmDialog v-model="sourceDialog" />
+  <ApplyInspectionDialog v-model="applyOpen" :delivery-no="applyDeliveryNo" :line-no="applyLineNo" />
 
   <!-- 匹配弹窗：先认供应商，再手动勾采购订单行 -->
   <MatchDialog
@@ -380,4 +482,49 @@ const sourceDialog = ref(false)
     :supplier-text="current ? (current.supplierText || current.sourceName) : ''"
     @done="onMatched"
   />
+
+  <!-- 列表上直接审核 -->
+  <el-dialog v-model="auditOpen" title="审核质检申请" width="640px">
+    <div v-if="auditDelivery" class="tiny muted2" style="margin-bottom:8px">
+      {{ auditDelivery.no }} · 待审核 {{ auditDocs.length }} 张 · 目前允许审核自己的申请
+    </div>
+    <el-table :data="auditDocs" size="small">
+      <el-table-column label="申请单号" width="140">
+        <template #default="{ row }"><span class="mono">{{ row.no }}</span></template>
+      </el-table-column>
+      <el-table-column label="料号 / 品名" min-width="200">
+        <template #default="{ row }">
+          <div class="mono small">{{ row.productCode }}</div>
+          <div class="tiny muted2">{{ (d.productsByCode[row.productCode] || {}).name || '—' }}</div>
+        </template>
+      </el-table-column>
+      <el-table-column label="数量" width="80" align="right">
+        <template #default="{ row }">{{ row.qty }}</template>
+      </el-table-column>
+      <el-table-column label="申请人" width="92">
+        <template #default="{ row }">{{ row.requestedBy }}</template>
+      </el-table-column>
+      <el-table-column label="操作" width="150" fixed="right">
+        <template #default="{ row }">
+          <el-button size="small" type="primary" plain @click="approveDoc(row)">通过</el-button>
+          <el-button size="small" type="danger" plain @click="rejectDoc(row)">驳回</el-button>
+        </template>
+      </el-table-column>
+      <template #empty><div class="center muted" style="padding:20px">没有待审核的申请</div></template>
+    </el-table>
+    <template #footer>
+      <el-button size="small" @click="auditOpen = false">关闭</el-button>
+    </template>
+  </el-dialog>
 </template>
+
+<style scoped>
+.qc-dots { display: flex; gap: 3px; margin-top: 3px; }
+.qc-dots i { width: 8px; height: 8px; border-radius: 50%; background: #cbd5e1; display: inline-block; }
+.qc-dots i.qc-pending { background: #f59e0b; }
+.qc-dots i.qc-rejected { background: #dc2626; }
+.qc-dots i.qc-approved { background: #3b82f6; }
+.qc-dots i.qc-doing { background: #0ea5e9; }
+.qc-dots i.qc-done { background: #16a34a; }
+.qc-dots i.qc-na { background: #e2e8f0; }
+</style>

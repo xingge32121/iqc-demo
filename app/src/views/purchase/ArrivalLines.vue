@@ -1,11 +1,13 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useDemo } from '../../store/demo.js'
 import MatchDialog from '../../components/MatchDialog.vue'
 import ProductThumb from '../../components/ProductThumb.vue'
 import SourceConfirmDialog from '../../components/SourceConfirmDialog.vue'
+import ApplyInspectionDialog from '../../components/ApplyInspectionDialog.vue'
+import RowActions from '../../components/RowActions.vue'
 
 const d = useDemo()
 const router = useRouter()
@@ -13,10 +15,10 @@ const router = useRouter()
 const tab = ref('全部')
 const kw = ref('')
 
-/* 一行 = 一个产品项次（把收货单头平铺到每行） */
+/* 一行 = 一个产品项次（把收货单头平铺到每行）；状态只看 SQ 申请单，历史检验单不参与 */
 const rows = computed(() => d.deliveries.flatMap(dv => (dv.lines || []).map(l => {
-  const fromSplits = (l.splits || []).map(s => d.iqcOrders.find(o => o.no === s.iqcNo)).filter(Boolean)
-  const iqcList = fromSplits.length ? fromSplits : d.iqcOrders.filter(o => o.arrivalNo === dv.no && o.lineNo === l.ln)
+  const iqcList = d.iqcOrders.filter(o => o.requestStatus &&
+    ((o.arrivalNo === dv.no && o.lineNo === l.ln) || (o.poNo === l.poNo && o.poLineNo === l.poLineNo)))
   return { delivery: dv, line: l, iqcList }
 })))
 
@@ -30,16 +32,18 @@ function stateOf (r) {
   if (!isSupplier(r.delivery)) return r.delivery.sourceType === '待确认' ? '来源待确认' : '无需匹配'
   if (l.matchStatus !== '已匹配') return '待匹配'
   const o = r.iqcList[0]
-  if (!o) return '待检验'
+  if (!o) return '待申请'
+  if (o.requestStatus === '待审核') return '待审核'
+  if (o.requestStatus === '已驳回') return '已驳回'
   if (o.status !== '待检') return '已检验'
   return o.draft ? '检验中' : '待检验'
 }
 
-const TABS = ['全部', '待匹配', '待检验', '检验中', '已检验', '收货异常']
+const TABS = ['全部', '待匹配', '待申请', '待审核', '已驳回', '待检验', '检验中', '已检验', '收货异常']
 const countOf = (t) => (t === '全部' ? rows.value.length : rows.value.filter(r => stateOf(r) === t).length)
 /* 行状态的颜色：和顶部 Tab 同一套口径 */
 const stateCls = (s) => ({
-  待匹配: 'b-warn', 待检验: 'b-gray', 检验中: 'b-warn', 已检验: 'b-ok',
+  待匹配: 'b-warn', 待申请: 'b-warn', 待审核: 'b-warn', 已驳回: 'b-ng', 待检验: 'b-gray', 检验中: 'b-warn', 已检验: 'b-ok',
   收货异常: 'b-ng', 来源待确认: 'b-warn', 无需匹配: 'b-gray', 已退货: 'b-gray'
 }[s] || 'b-gray')
 
@@ -120,21 +124,98 @@ function openMatch (r) {
   }
 }
 function onMatched (res) {
-  const list = (res && res.iqcs) || []
-  if (!list.length) return ElMessage.warning('没有生成检验单')
+  const list = (res && res.splits) || []
   ElMessage.success(list.length > 1
-    ? `已拆成 ${list.length} 张检验单：${list.map(x => x.no).join('、')}`
-    : `已匹配并生成检验单 ${list[0].no}`)
+    ? `已匹配到 ${list.length} 张采购订单行，请到采购订单申请质检`
+    : '已匹配到采购订单，请到采购订单申请质检')
 }
-function goInspect (r) {
-  /* 与到货主表一致：先进 IQC 列表，由列表统一开检 */
-  router.push('/iqc/list')
+function goApply (r) {
+  applyDeliveryNo.value = r.delivery.no
+  applyLineNo.value = r.line.ln
+  applyOpen.value = true
+}
+const applyOpen = ref(false)
+const applyDeliveryNo = ref('')
+const applyLineNo = ref(null)
+
+/* ---------- 申请单行内处理：审核 / 重提 / 撤回（允许审核自己的申请） ---------- */
+const auditOpen = ref(false)
+const auditRow = ref(null)
+const auditForm = reactive({ approve: true, remark: '' })
+function openAudit (r) {
+  auditRow.value = r
+  auditForm.approve = true
+  auditForm.remark = ''
+  auditOpen.value = true
+}
+function confirmAudit () {
+  const o = auditRow.value.iqcList[0]
+  const res = d.auditInspectionRequest(o.no, { approve: auditForm.approve, remark: auditForm.remark })
+  if (!res.ok) return ElMessage.warning(res.msg)
+  auditOpen.value = false
+  ElMessage.success(auditForm.approve ? '已审核通过，进入待质检' : '已驳回')
+}
+const reOpen = ref(false)
+const reRow = ref(null)
+const reForm = reactive({ qty: 0, remark: '' })
+function openResubmit (r) {
+  reRow.value = r
+  reForm.qty = r.iqcList[0].qty
+  reForm.remark = r.iqcList[0].requestRemark || ''
+  reOpen.value = true
+}
+function confirmResubmit () {
+  const o = reRow.value.iqcList[0]
+  const res = d.resubmitInspectionRequest(o.no, { qty: reForm.qty, remark: reForm.remark })
+  if (!res.ok) return ElMessage.warning(res.msg)
+  reOpen.value = false
+  ElMessage.success('已重新提交审核')
+}
+async function withdrawReq (r) {
+  const o = r.iqcList[0]
+  try {
+    await ElMessageBox.confirm(`撤回申请单 ${o.no}？`, '撤回申请', { confirmButtonText: '撤回', cancelButtonText: '取消', type: 'warning' })
+  } catch (e) { return }
+  const res = d.voidIqc(o.no)
+  if (!res.ok) return ElMessage.warning(res.msg)
+  ElMessage.success('已撤回申请单')
 }
 function openDelivery (r) {
   router.push({ path: '/purchase/match', query: { no: r.delivery.no } })
 }
 function handleException (r) {
   router.push({ path: '/purchase/receiving', query: { no: r.delivery.no, ln: r.line.ln } })
+}
+
+/* ---------- 操作列：多按钮收进「···」 ---------- */
+function rowActions (r) {
+  const st = stateOf(r)
+  const acts = []
+  if (st === '收货异常' && d.can('exception.dispose')) acts.push({ key: 'exception', label: '处理异常', icon: 'Warning' })
+  if (st === '来源待确认' && d.can('arrival.match')) acts.push({ key: 'source', label: '确认来源', icon: 'Switch' })
+  if (isSupplier(r.delivery)) {
+    if (r.line.matchStatus !== '已匹配' && d.can('arrival.match')) {
+      acts.push({ key: 'match', label: '匹配', icon: 'Connection' })
+    } else if (st === '待申请' && d.can('inspection.request')) {
+      acts.push({ key: 'apply', label: '申请质检', icon: 'DocumentAdd' })
+    } else if (st === '待审核') {
+      if (d.can('inspection.audit')) acts.push({ key: 'audit', label: '审核', icon: 'Check' })
+      if (d.can('inspection.request')) acts.push({ key: 'withdraw', label: '撤回', icon: 'Delete', danger: true })
+    } else if (st === '已驳回' && d.can('inspection.request')) {
+      acts.push({ key: 'resubmit', label: '修改重提', icon: 'RefreshRight' })
+      acts.push({ key: 'withdraw', label: '撤回', icon: 'Delete', danger: true })
+    }
+  }
+  return acts
+}
+function onAction (key, r) {
+  if (key === 'exception') handleException(r)
+  else if (key === 'source') sourceDialog.value = true
+  else if (key === 'match') openMatch(r)
+  else if (key === 'apply') goApply(r)
+  else if (key === 'audit') openAudit(r)
+  else if (key === 'resubmit') openResubmit(r)
+  else if (key === 'withdraw') withdrawReq(r)
 }
 </script>
 
@@ -284,24 +365,9 @@ function handleException (r) {
             <span v-else class="muted2 tiny">—</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="150" fixed="right">
+        <el-table-column label="操作" width="80" fixed="right">
           <template #default="{ row }">
-            <template v-if="stateOf(row) === '收货异常'">
-              <el-button size="small" type="danger" plain @click="handleException(row)">处理</el-button>
-            </template>
-            <template v-else-if="stateOf(row) === '来源待确认'">
-              <el-button size="small" type="warning" plain @click="sourceDialog = true">确认来源</el-button>
-            </template>
-            <template v-else-if="isSupplier(row.delivery)">
-              <el-button v-if="row.line.matchStatus !== '已匹配'" size="small" type="primary" plain @click="openMatch(row)">匹配</el-button>
-              <template v-else-if="d.can('iqc.inspect')">
-                <el-button v-if="row.iqcList[0] && row.iqcList[0].status === '待检'" size="small" type="success" plain @click="goInspect(row)">去检验</el-button>
-                <el-button v-else-if="row.iqcList[0]" size="small" @click="goInspect(row)">查看</el-button>
-                <span v-else class="muted2 tiny">—</span>
-              </template>
-              <span v-else class="b" :class="stateCls(stateOf(row))">{{ stateOf(row) }}</span>
-            </template>
-            <span v-else class="muted2 tiny">无需匹配</span>
+            <RowActions :actions="rowActions(row)" @command="k => onAction(k, row)" />
           </template>
         </el-table-column>
         <template #empty><div class="center muted" style="padding:30px">没有符合条件的明细</div></template>
@@ -322,4 +388,49 @@ function handleException (r) {
   />
 
   <SourceConfirmDialog v-model="sourceDialog" />
+  <ApplyInspectionDialog v-model="applyOpen" :delivery-no="applyDeliveryNo" :line-no="applyLineNo" />
+
+  <!-- 行内审核 / 驳回重提 -->
+  <el-dialog v-model="auditOpen" title="审核质检申请" width="460px">
+    <template v-if="auditRow">
+      <div class="tiny muted2" style="margin-bottom:8px">
+        {{ auditRow.iqcList[0].no }} · {{ auditRow.line.poNo }} 第 {{ auditRow.line.poLineNo }} 行 · 申请 {{ auditRow.iqcList[0].qty }}
+      </div>
+      <el-form label-width="76px" size="small">
+        <el-form-item label="审核结果">
+          <el-radio-group v-model="auditForm.approve">
+            <el-radio-button :value="true">通过</el-radio-button>
+            <el-radio-button :value="false">驳回</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="审核意见">
+          <el-input v-model="auditForm.remark" type="textarea" :rows="2" :placeholder="auditForm.approve ? '选填' : '驳回必填'" />
+        </el-form-item>
+      </el-form>
+    </template>
+    <template #footer>
+      <el-button size="small" @click="auditOpen = false">取消</el-button>
+      <el-button size="small" type="primary" @click="confirmAudit">提交审核</el-button>
+    </template>
+  </el-dialog>
+
+  <el-dialog v-model="reOpen" title="修改并重新提交" width="460px">
+    <template v-if="reRow">
+      <div class="tiny muted2" style="margin-bottom:8px">
+        {{ reRow.iqcList[0].no }} · 上次驳回：{{ reRow.iqcList[0].auditRemark || '—' }}
+      </div>
+      <el-form label-width="86px" size="small">
+        <el-form-item label="申请数量">
+          <el-input-number v-model="reForm.qty" :min="1" style="width:160px" />
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="reForm.remark" />
+        </el-form-item>
+      </el-form>
+    </template>
+    <template #footer>
+      <el-button size="small" @click="reOpen = false">取消</el-button>
+      <el-button size="small" type="primary" @click="confirmResubmit">重新提交</el-button>
+    </template>
+  </el-dialog>
 </template>

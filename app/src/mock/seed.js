@@ -158,7 +158,7 @@ purchaseOrders.forEach(po => {
   po.lines.forEach(l => { if (l.taxRate == null) l.taxRate = 13 })
 })
 
-/* ---------------- 送货单（德索那张由「送货单登记」现场生成） ---------------- */
+/* ---------------- 送货单（德索那张由「到货登记」现场生成） ---------------- */
 const mkLine = (ln, rawName, spec, brand, qty, unit, price, extra = {}) => ({
   ln, rawName, spec, desc: '', brand, sentQty: qty, qty, unit, price, amount: +(qty * price).toFixed(2),
   packing: '纸箱', pkgUnit: '箱', pkgCount: 1, pkgGroups: [], perPackage: qty, packingStatus: '正常',
@@ -287,7 +287,28 @@ const iqcOrders = [
     buyer: '李强', inspector: '凌蓉', qty: 200, sampleQty: 50, actualSampleQty: 50, ac: 1, re: 2, planVersion: 3,
     status: '已入库', result: '合格', items: [], defectQty: 2, okQty: 48, rate: '96.0%',
     disposition: '入库', submitAt: '2026-12-05 16:20', stockNo: 'RK20261205-001', stockAt: '2026-12-05 16:40',
-    stockLoc: '原料仓 · A-01-01'
+    stockLoc: '东莞仓 · A-01-01'
+  },
+  {
+    /* 质检申请（新流程）：申请单号 SQ-来源-日期-流水，检验完成才生成 IQC 单号 */
+    no: 'SQ2026120901', inspectNo: '', requestStatus: '待审核', type: 'IQC', sourceType: '采购',
+    date: '2026-12-09', poNo: 'PO2612090005', poLineNo: 1,
+    supplierCode: 'GYS261205002', productCode: 'RHT-634-3371-03-PG9',
+    qty: 500, requestQty: 500,
+    requestedBy: '李强', requestedAt: '2026-12-09 08:55', requestRemark: '德索来料，产线急用',
+    auditedBy: '', auditedAt: '', auditRemark: '',
+    inspector: '待分配', sampleQty: 0, ac: 0, re: 0, planVersion: 0, itemsSnapshot: [],
+    status: '待检', result: '待检验', items: [], defectQty: 0, okQty: 0, rate: '—', submitAt: ''
+  },
+  {
+    no: 'SQ2026120902', inspectNo: '', requestStatus: '已驳回', type: 'IQC', sourceType: '采购',
+    date: '2026-12-09', poNo: 'PO2612090005', poLineNo: 2,
+    supplierCode: 'GYS261205002', productCode: 'RHT-634-3539-M-5PE',
+    qty: 300, requestQty: 300,
+    requestedBy: '李强', requestedAt: '2026-12-09 09:00', requestRemark: '',
+    auditedBy: '周海峰', auditedAt: '2026-12-09 09:08', auditRemark: '包装信息缺失，请补充后重提',
+    inspector: '待分配', sampleQty: 0, ac: 0, re: 0, planVersion: 0, itemsSnapshot: [],
+    status: '待检', result: '待检验', items: [], defectQty: 0, okQty: 0, rate: '—', submitAt: ''
   }
 ]
 
@@ -337,11 +358,97 @@ const oqcOrders = [
   }
 ]
 
-/* ---------------- 仓库 / 库位（入库用） ---------------- */
+/* ---------------- 仓库主数据：仓库 → 库区 → 库位（入库用） ---------------- */
+const mkZone = (whCode, typeCode, name, desc, status = '启用') => ({
+  code: whCode + '-' + typeCode, typeCode, name, desc, status
+})
+const mkBin = (code, name, zoneCode, remark = '', status = '启用') => ({ code, name, zoneCode, remark, status })
+/* locations 是入库弹窗在用的扁平库位列表：从启用的库位派生，保持兼容 */
+const warehouse = (w) => {
+  w.bins = w.bins || []
+  w.locations = w.bins.filter(b => b.status === '启用').map(b => b.code)
+  return w
+}
+
 const warehouses = [
-  { code: 'WH-01', name: '原料仓', locations: ['A-01-01', 'A-01-02', 'A-02-01', 'A-02-02'] },
-  { code: 'WH-02', name: '成品仓', locations: ['B-01-01', 'B-01-02', 'B-02-01'] },
-  { code: 'WH-03', name: '隔离仓', locations: ['ISO-01', 'ISO-02'] }
+  warehouse({
+    code: 'CK00001', name: '东莞仓', short: '东莞',
+    type: '普通仓', category: '综合仓',
+    allowNegative: false, enableLocation: true,
+    manager: '张伟', phone: '13700008888', tel: '0769-88886666',
+    region: '中国 / 广东省 / 东莞市', address: '东莞市长安镇长安街88号',
+    remark: '总部仓：收货 + 质检 + 原材料 + 成品', status: '启用',
+    zones: [
+      mkZone('CK00001', 'RECV', '收货暂存区', '到货未验收前的临时存放'),
+      mkZone('CK00001', 'QC', '待检区/质检区', '数量、外观、质量检验'),
+      mkZone('CK00001', 'PUT', '上架暂存区', '验收后等待上架'),
+      mkZone('CK00001', 'STORE', '常温存储区', '普通货架/地堆存储'),
+      mkZone('CK00001', 'TEMP', '恒温恒湿区', '对温湿度有要求的物料'),
+      mkZone('CK00001', 'ISO', '隔离区', '不合格、冻结、退货等待处理'),
+      mkZone('CK00001', 'RAW', '原材料仓', '原材料/包材存储'),
+      mkZone('CK00001', 'FG', '成品仓', '成品、待出库')
+    ],
+    bins: [
+      mkBin('RECV-01', '收货暂存 1', 'CK00001-RECV'),
+      mkBin('QC-101', '待检 101', 'CK00001-QC'),
+      mkBin('QC-102', '待检 102', 'CK00001-QC'),
+      mkBin('PUT-01', '上架暂存 1', 'CK00001-PUT'),
+      mkBin('A-01-01', 'A区1排1层', 'CK00001-STORE'),
+      mkBin('A-01-02', 'A区1排2层', 'CK00001-STORE'),
+      mkBin('A-02-01', 'A区2排1层', 'CK00001-STORE'),
+      mkBin('A-02-02', 'A区2排2层', 'CK00001-STORE'),
+      mkBin('TH-01', '恒温恒湿 1', 'CK00001-TEMP'),
+      mkBin('ISO-01', '隔离 1', 'CK00001-ISO'),
+      mkBin('ISO-02', '隔离 2', 'CK00001-ISO'),
+      mkBin('RM-01', '原料 1', 'CK00001-RAW'),
+      mkBin('FG-01', '成品 1', 'CK00001-FG')
+    ]
+  }),
+  warehouse({
+    code: 'CK00002', name: '武汉仓', short: '武汉',
+    type: '普通仓', category: '分仓',
+    allowNegative: false, enableLocation: true,
+    manager: '刘敏', phone: '13800002222', tel: '027-88887777',
+    region: '中国 / 湖北省 / 武汉市', address: '武汉市东西湖区物流园 2 号库',
+    remark: '区域分仓：收货 + 拣货 + 成品', status: '启用',
+    zones: [
+      mkZone('CK00002', 'RECV', '收货暂存区', '到货未验收前的临时存放'),
+      mkZone('CK00002', 'QC', '待检区/质检区', '数量、外观、质量检验'),
+      mkZone('CK00002', 'STORE', '常温存储区', '普通货架/地堆存储'),
+      mkZone('CK00002', 'PICK', '拣货区', '按单拣选、备货出库'),
+      mkZone('CK00002', 'FG', '成品仓', '成品、待出库')
+    ],
+    bins: [
+      mkBin('RECV-01', '收货暂存 1', 'CK00002-RECV'),
+      mkBin('QC-201', '待检 201', 'CK00002-QC'),
+      mkBin('B-01-01', 'B区1排1层', 'CK00002-STORE'),
+      mkBin('B-01-02', 'B区1排2层', 'CK00002-STORE'),
+      mkBin('B-02-01', 'B区2排1层', 'CK00002-STORE'),
+      mkBin('PICK-01', '拣货 1', 'CK00002-PICK'),
+      mkBin('FG-01', '成品 1', 'CK00002-FG')
+    ]
+  }),
+  warehouse({
+    code: 'CK00003', name: '江门仓', short: '江门',
+    type: '普通仓', category: '生产仓',
+    allowNegative: false, enableLocation: true,
+    manager: '陈静', phone: '13900003333', tel: '0750-66665555',
+    region: '中国 / 广东省 / 江门市', address: '江门市蓬江区工业园 A 栋',
+    remark: '生产配套仓：原材料 + 隔离 + 成品', status: '启用',
+    zones: [
+      mkZone('CK00003', 'RAW', '原材料仓', '原材料/包材存储'),
+      mkZone('CK00003', 'STORE', '常温存储区', '普通货架/地堆存储'),
+      mkZone('CK00003', 'ISO', '隔离区', '不合格、冻结、退货等待处理'),
+      mkZone('CK00003', 'FG', '成品仓', '成品、待出库')
+    ],
+    bins: [
+      mkBin('RM-01', '原料 1', 'CK00003-RAW'),
+      mkBin('RM-02', '原料 2', 'CK00003-RAW'),
+      mkBin('C-01-01', 'C区1排1层', 'CK00003-STORE'),
+      mkBin('ISO-01', '隔离 1', 'CK00003-ISO'),
+      mkBin('FG-01', '成品 1', 'CK00003-FG')
+    ]
+  })
 ]
 
 /* 库存流水（入库单） */
@@ -349,7 +456,7 @@ const stocks = [
   {
     no: 'RK20261205-001', date: '2026-12-05', at: '2026-12-05 16:40',
     productCode: 'RHT-634-3539-M-5PE', qty: 200,
-    warehouseCode: 'WH-01', warehouseName: '原料仓', location: 'A-01-01',
+    warehouseCode: 'CK00001', warehouseName: '东莞仓', location: 'A-01-01',
     iqcNo: 'IQC20261205-001', remark: '历史入库'
   }
 ]
@@ -404,12 +511,17 @@ const defectMix = [
 ]
 
 const staff = [
-  { id: 'U01', name: '李强', role: '采购员', dept: '采购部' },
-  { id: 'U02', name: '程玉珍', role: '采购员', dept: '采购部' },
-  { id: 'U03', name: '王海涛', role: '仓库员', dept: '仓储部' },
-  { id: 'U04', name: '黄小玲', role: '质检员', dept: '品质部' },
-  { id: 'U05', name: '凌蓉', role: '质检员', dept: '品质部' },
-  { id: 'U06', name: '叶燕蕊', role: '质量经理', dept: '品质部' }
+  { id: 'U00', name: '管理员', role: '管理员', roleKey: 'admin', dept: '系统', warehouseCode: '' },
+  { id: 'U01', name: '李强', role: '采购员', roleKey: 'purchase', dept: '采购部', warehouseCode: '' },
+  { id: 'U02', name: '程玉珍', role: '采购员', roleKey: 'purchase', dept: '采购部', warehouseCode: '' },
+  { id: 'U03', name: '张伟', role: '仓库员', roleKey: 'warehouse', dept: '仓储部', warehouseCode: 'CK00001' },
+  { id: 'U04', name: '刘敏', role: '仓库员', roleKey: 'warehouse', dept: '仓储部', warehouseCode: 'CK00002' },
+  { id: 'U05', name: '陈静', role: '仓库员', roleKey: 'warehouse', dept: '仓储部', warehouseCode: 'CK00003' },
+  { id: 'U06', name: '黄小玲', role: '质检员', roleKey: 'inspector', dept: '品质部', warehouseCode: '' },
+  { id: 'U07', name: '凌蓉', role: '质检员', roleKey: 'inspector', dept: '品质部', warehouseCode: '' },
+  { id: 'U08', name: '王经理', role: '质量经理', roleKey: 'manager', dept: '品质部', warehouseCode: '' },
+  { id: 'U09', name: '叶燕蕊', role: '质量经理', roleKey: 'manager', dept: '品质部', warehouseCode: '' },
+  { id: 'U10', name: '周海峰', role: '采购经理', roleKey: 'purchaseMgr', dept: '采购部', warehouseCode: '' }
 ]
 
 export function buildSeed() {
@@ -428,6 +540,8 @@ export function buildSeed() {
     oqcOrders,
     warehouses,
     stocks,
+    /* 入库申请：质检完成后申请，仓库确认后生成入库单 */
+    stockRequests: [],
     exceptions,
     history,
     supplierPerf,
@@ -435,7 +549,21 @@ export function buildSeed() {
     /* 基础字典：单位在登记页做下拉，后续加单位只改这里 */
     dicts: {
       unit: ['个', '米', '卷', '千克', '套'],
-      pkgUnit: ['箱', '盒', '袋', '卷']
+      pkgUnit: ['箱', '盒', '袋', '卷'],
+      warehouseType: ['普通仓', '恒温恒湿仓', '危化品仓'],
+      warehouseCategory: ['综合仓', '分仓', '生产仓', '线边仓', '退货仓'],
+      /* 库区类型：仓库主数据里按需启用，说明文字直接展示给用户 */
+      zoneType: [
+        { code: 'RECV', name: '收货暂存区', desc: '到货未验收前的临时存放' },
+        { code: 'QC', name: '待检区/质检区', desc: '数量、外观、质量检验' },
+        { code: 'PUT', name: '上架暂存区', desc: '验收后等待上架' },
+        { code: 'STORE', name: '常温存储区', desc: '普通货架/地堆存储' },
+        { code: 'TEMP', name: '恒温恒湿区', desc: '对温湿度有要求的物料' },
+        { code: 'ISO', name: '隔离区', desc: '不合格、冻结、退货等待处理' },
+        { code: 'PICK', name: '拣货区', desc: '按单拣选、备货出库' },
+        { code: 'RAW', name: '原材料仓', desc: '原材料/包材存储' },
+        { code: 'FG', name: '成品仓', desc: '成品、待出库' }
+      ]
     }
   }))
 }
