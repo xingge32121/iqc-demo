@@ -108,6 +108,36 @@ const statusB = s => ({
 
 /* ---------- 申请质检：按订单行申请，申请单由采购经理审核 ---------- */
 
+/* 关联到货单：拍平成「到货单 × 明细行」，不再折叠 */
+const deliveryLineRows = computed(() => relatedDeliveries.value.flatMap(dv =>
+  relatedLinesOf(dv).map(l => ({ dv, l }))
+))
+
+/* ---------- 详情页下方 tab：到货 / 申请 / 完成 / 入库 ---------- */
+const detailTab = ref('deliveries')
+const myIqc = computed(() => (detail.value ? d.iqcOrders.filter(o => o.poNo === detail.value.no) : []))
+const myRequests = computed(() => myIqc.value.filter(o => o.requestStatus))
+const myDone = computed(() => myIqc.value.filter(o =>
+  o.requestStatus === '已完成' || o.inspectNo || (!o.requestStatus && o.status !== '待检')))
+/* 入库申请和入库单合并成一张表：申请 → 已入库 */
+const stockRows = computed(() => {
+  const keys = new Set(myIqc.value.flatMap(o => [o.no, o.inspectNo].filter(Boolean)))
+  const reqs = (d.stockRequests || []).filter(r => keys.has(r.iqcNo))
+  const stocks = d.stocks.filter(st => keys.has(st.iqcNo))
+  const docOf = (id) => {
+    const o = myIqc.value.find(x => x.no === id || x.inspectNo === id)
+    return o ? (o.inspectNo || o.no) : id
+  }
+  const rows = reqs.map(r => ({ req: r, stock: stocks.find(st => st.no === r.stockNo) || null }))
+  stocks.forEach(st => {
+    if (!rows.some(x => x.stock && x.stock.no === st.no)) rows.push({ req: null, stock: st })
+  })
+  /* 来源检验单统一显示 IQC 号（新流程内部存的是 SQ 申请单号） */
+  return rows.map(x => ({ ...x, docNo: x.stock ? docOf(x.stock.iqcNo) : docOf(x.req.iqcNo) }))
+})
+const reqB = s => (s === '待审核' ? 'b-warn' : s === '已审核' ? 'b-ok' : s === '已驳回' ? 'b-ng' : 'b-gray')
+const resultCls = r => (r === '合格' ? 'b-ok' : r === '不合格' ? 'b-ng' : 'b-warn')
+
 function open (row) {
   router.push('/purchase/orders/' + row.no)
 }
@@ -240,34 +270,6 @@ const money = n => (n || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, 
 
       <div style="margin:14px 0 8px;font-weight:600">订单明细</div>
       <el-table :data="detail.lines" size="small" border>
-        <el-table-column type="expand" width="36">
-          <template #default="{ row }">
-            <div style="padding:6px 10px 10px 46px">
-              <div class="tiny muted2" style="margin-bottom:4px">按批次到货 / 检验 / 入库</div>
-              <el-table :data="segmentsOfLine(row.ln)" size="small">
-                <el-table-column label="批次 LOT" width="104">
-                  <template #default="{ row: s }"><span class="mono tiny">{{ s.lot || '—' }}</span></template>
-                </el-table-column>
-                <el-table-column label="收货单号" width="130">
-                  <template #default="{ row: s }"><span class="mono tiny">{{ s.deliveryNo }}</span></template>
-                </el-table-column>
-                <el-table-column prop="date" label="到货日期" width="96" />
-                <el-table-column prop="qty" label="本批数量" width="80" align="right" />
-                <el-table-column label="本批金额" width="96" align="right">
-                  <template #default="{ row: s }">¥{{ money(s.amount) }}</template>
-                </el-table-column>
-                <el-table-column label="申请/检验单号" width="140">
-                  <template #default="{ row: s }"><span class="mono tiny">{{ s.iqcNo || '—' }}</span></template>
-                </el-table-column>
-                <el-table-column label="质检状态" width="92">
-                  <template #default="{ row: s }"><span class="b" :class="statusB(s.iqcStatus)">{{ s.iqcStatus }}</span></template>
-                </el-table-column>
-                <el-table-column prop="stocked" label="本批合格入库" width="100" align="right" />
-                <template #empty><div class="center muted" style="padding:10px">该订单行还没有到货记录</div></template>
-              </el-table>
-            </div>
-          </template>
-        </el-table-column>
         <el-table-column label="图片" width="54" align="center">
           <template #default="{ row }">
             <ProductThumb :code="row.productCode" :src="(d.productsByCode[row.productCode] || {}).image" :size="28" />
@@ -318,67 +320,162 @@ const money = n => (n || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, 
         </el-table-column>
       </el-table>
 
-      <div style="margin:14px 0 8px;font-weight:600">关联送货单</div>
-      <el-table :data="relatedDeliveries" size="small" border>
-        <el-table-column type="expand" width="36">
-          <template #default="{ row: dv }">
-            <div style="padding:6px 10px 10px 46px">
-              <div class="tiny muted2" style="margin-bottom:4px">送货单明细（只列挂到本订单的行）</div>
-              <el-table :data="relatedLinesOf(dv)" size="small">
-                <el-table-column label="#" width="44">
-                  <template #default="{ row: l }">{{ l.ln }}</template>
-                </el-table-column>
-                <el-table-column label="品名" min-width="130">
-                  <template #default="{ row: l }">{{ l.rawName || '—' }}</template>
-                </el-table-column>
-                <el-table-column label="料号" min-width="120">
-                  <template #default="{ row: l }"><span class="mono tiny">{{ l.spec || '—' }}</span></template>
-                </el-table-column>
-                <el-table-column label="送货数" width="80" align="right">
-                  <template #default="{ row: l }">{{ l.sentQty || 0 }}</template>
-                </el-table-column>
-                <el-table-column label="实收" width="80" align="right">
-                  <template #default="{ row: l }">{{ l.qty || 0 }}</template>
-                </el-table-column>
-                <el-table-column label="单位" width="56">
-                  <template #default="{ row: l }">{{ l.unit || '个' }}</template>
-                </el-table-column>
-                <el-table-column label="LOT" width="100">
-                  <template #default="{ row: l }"><span class="mono tiny">{{ l.lot || '—' }}</span></template>
-                </el-table-column>
-                <el-table-column label="匹配 PO 行" min-width="150">
-                  <template #default="{ row: l }">
-                    <template v-if="(l.splits || []).some(s => s.poNo === detail.no)">
-                      <span v-for="(s, si) in l.splits.filter(x => x.poNo === detail.no)" :key="si" class="mono tiny" style="margin-right:6px">
-                        {{ s.poNo }}#{{ s.poLineNo }} ×{{ s.qty }}
-                      </span>
-                    </template>
-                    <span v-else class="mono tiny">{{ l.poNo || '—' }}#{{ l.poLineNo || '' }}</span>
-                  </template>
-                </el-table-column>
-                <template #empty>
-                  <div class="center muted" style="padding:10px">这张送货单没有明细行挂到当前订单</div>
+      <el-tabs v-model="detailTab" style="margin-top:14px">
+        <el-tab-pane :label="`关联到货单 ${relatedDeliveries.length}`" name="deliveries">
+          <el-table :data="deliveryLineRows" size="small" border>
+            <el-table-column label="收货单号" width="140">
+              <template #default="{ row }"><span class="mono">{{ row.dv.no }}</span></template>
+            </el-table-column>
+            <el-table-column label="到货日期" width="100">
+              <template #default="{ row }">{{ row.dv.date }}</template>
+            </el-table-column>
+            <el-table-column label="供应商单号" width="130">
+              <template #default="{ row }">{{ row.dv.supplierNoteNo || '—' }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <span class="b" :class="row.dv.status === '已匹配' ? 'b-ok' : 'b-warn'">{{ row.dv.status }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="行#" width="46">
+              <template #default="{ row }">{{ row.l.ln }}</template>
+            </el-table-column>
+            <el-table-column label="品名" min-width="150">
+              <template #default="{ row }">{{ row.l.rawName || '—' }}</template>
+            </el-table-column>
+            <el-table-column label="料号" width="140">
+              <template #default="{ row }"><span class="mono tiny">{{ row.l.spec || '—' }}</span></template>
+            </el-table-column>
+            <el-table-column label="送货数" width="76" align="right">
+              <template #default="{ row }">{{ row.l.sentQty || 0 }}</template>
+            </el-table-column>
+            <el-table-column label="实收" width="76" align="right">
+              <template #default="{ row }">{{ row.l.qty || 0 }}</template>
+            </el-table-column>
+            <el-table-column label="单位" width="52">
+              <template #default="{ row }">{{ row.l.unit || '个' }}</template>
+            </el-table-column>
+            <el-table-column label="LOT" width="100">
+              <template #default="{ row }"><span class="mono tiny">{{ row.l.lot || '—' }}</span></template>
+            </el-table-column>
+            <el-table-column label="匹配 PO 行" min-width="150">
+              <template #default="{ row }">
+                <template v-if="(row.l.splits || []).some(s => s.poNo === detail.no)">
+                  <span v-for="(s, si) in row.l.splits.filter(x => x.poNo === detail.no)" :key="si" class="mono tiny" style="margin-right:6px">
+                    {{ s.poNo }}#{{ s.poLineNo }} ×{{ s.qty }}
+                  </span>
                 </template>
-              </el-table>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column prop="no" label="收货单号" width="140">
-          <template #default="{ row }"><span class="mono">{{ row.no }}</span></template>
-        </el-table-column>
-        <el-table-column prop="date" label="到货日期" width="100" />
-        <el-table-column prop="supplierNoteNo" label="供应商单号" width="130">
-          <template #default="{ row }">{{ row.supplierNoteNo || '—' }}</template>
-        </el-table-column>
-        <el-table-column label="状态" width="90">
-          <template #default="{ row }">
-            <span class="b" :class="row.status === '已匹配' ? 'b-ok' : 'b-warn'">{{ row.status }}</span>
-          </template>
-        </el-table-column>
-        <template #empty>
-          <div class="center muted" style="padding:16px">还没有送货单挂到这张订单</div>
-        </template>
-      </el-table>
+                <span v-else class="mono tiny">{{ row.l.poNo || '—' }}#{{ row.l.poLineNo || '' }}</span>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <div class="center muted" style="padding:16px">还没有送货单挂到这张订单</div>
+            </template>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane :label="`质检申请单 ${myRequests.length}`" name="requests">
+          <el-table :data="myRequests" size="small" border>
+            <el-table-column label="申请单号" width="140">
+              <template #default="{ row }">
+                <span class="mono">{{ row.requestNo || row.no }}</span>
+                <div v-if="row.inspectNo" class="tiny muted2">检验单 {{ row.inspectNo }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="料号 / 品名" min-width="220">
+              <template #default="{ row }">
+                <div class="mono small">{{ row.productCode }}</div>
+                <div class="tiny muted2">{{ (d.productsByCode[row.productCode] || {}).name || '—' }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="数量" width="80" align="right">
+              <template #default="{ row }">{{ row.qty }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }"><span class="b" :class="reqB(row.requestStatus)">{{ row.requestStatus }}</span></template>
+            </el-table-column>
+            <el-table-column label="申请人 / 时间" width="150">
+              <template #default="{ row }">
+                <div class="tiny">{{ row.requestedBy }}</div>
+                <div class="tiny muted2">{{ row.requestedAt }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="审核人 / 意见" min-width="170">
+              <template #default="{ row }">
+                <template v-if="row.auditedBy">
+                  <div class="tiny">{{ row.auditedBy }} · {{ row.auditedAt }}</div>
+                  <div class="tiny muted2">{{ row.auditRemark || '—' }}</div>
+                </template>
+                <span v-else class="muted2 tiny">等待审核</span>
+              </template>
+            </el-table-column>
+            <template #empty><div class="center muted" style="padding:16px">没有进行中的质检申请</div></template>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane :label="`质检完成单 ${myDone.length}`" name="done">
+          <el-table :data="myDone" size="small" border>
+            <el-table-column label="检验单号" width="140">
+              <template #default="{ row }"><span class="mono">{{ row.inspectNo || row.no }}</span></template>
+            </el-table-column>
+            <el-table-column label="申请单号" width="130">
+              <template #default="{ row }"><span class="mono tiny">{{ row.requestNo || (row.requestStatus ? row.no : '—') }}</span></template>
+            </el-table-column>
+            <el-table-column label="料号 / 品名" min-width="220">
+              <template #default="{ row }">
+                <div class="mono small">{{ row.productCode }}</div>
+                <div class="tiny muted2">{{ (d.productsByCode[row.productCode] || {}).name || '—' }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="结果" width="80">
+              <template #default="{ row }"><span class="b" :class="resultCls(row.result)">{{ row.result }}</span></template>
+            </el-table-column>
+            <el-table-column label="合格 / 不良率" width="110" align="right">
+              <template #default="{ row }">{{ row.okQty }} / {{ row.rate }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="96">
+              <template #default="{ row }"><span class="b b-gray">{{ row.status }}</span></template>
+            </el-table-column>
+            <el-table-column label="完成时间" width="130">
+              <template #default="{ row }"><span class="tiny">{{ row.submitAt || '—' }}</span></template>
+            </el-table-column>
+            <template #empty><div class="center muted" style="padding:16px">还没有完成的检验单</div></template>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane :label="`入库单 ${stockRows.length}`" name="stocks">
+          <el-table :data="stockRows" size="small" border>
+            <el-table-column label="入库单号" width="130">
+              <template #default="{ row }"><span class="mono">{{ row.stock ? row.stock.no : '—' }}</span></template>
+            </el-table-column>
+            <el-table-column label="入库申请" width="140">
+              <template #default="{ row }"><span class="mono tiny">{{ row.req ? row.req.no : '历史入库' }}</span></template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <span class="b" :class="row.stock ? 'b-ok' : row.req.status === '待入库' ? 'b-warn' : 'b-gray'">
+                  {{ row.stock ? '已入库' : row.req.status }}
+                </span>
+              </template>
+            </el-table-column>
+            <el-table-column label="仓库 / 库位" width="180">
+              <template #default="{ row }">
+                <span class="tiny">{{ row.stock ? row.stock.warehouseName + ' · ' + row.stock.location : '待仓库确认' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="数量" width="80" align="right">
+              <template #default="{ row }">{{ row.stock ? row.stock.qty : row.req.qty }}</template>
+            </el-table-column>
+            <el-table-column label="来源检验单" width="140">
+              <template #default="{ row }"><span class="mono tiny">{{ row.docNo }}</span></template>
+            </el-table-column>
+            <el-table-column label="时间" width="140">
+              <template #default="{ row }"><span class="tiny">{{ row.stock ? row.stock.at : row.req.requestedAt }}</span></template>
+            </el-table-column>
+            <template #empty><div class="center muted" style="padding:16px">还没有入库申请或入库单</div></template>
+          </el-table>
+        </el-tab-pane>
+      </el-tabs>
       </div>
     </div>
   </template>

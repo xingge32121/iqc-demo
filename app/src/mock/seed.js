@@ -284,6 +284,9 @@ const iqcOrders = [
     /* 历史检验：对应 12-05 江门德索到货，异常台账 NCR2026120501 引用这张单 */
     no: 'IQC20261205-001', date: '2026-12-05', arrivalNo: 'SH2026120501', lineNo: 1,
     supplierCode: 'GYS261124001', productCode: 'RHT-634-3539-M-5PE', poNo: 'PO2612090003',
+    /* 老单补齐申请号，保证 申请 → 完成 → 入库 链路完整 */
+    requestNo: 'SQ2026120501', requestStatus: '已完成', inspectNo: 'IQC20261205-001',
+    requestedBy: '李强', requestedAt: '2026-12-05 09:10', auditedBy: '周海峰', auditedAt: '2026-12-05 09:20',
     buyer: '李强', inspector: '凌蓉', qty: 200, sampleQty: 50, actualSampleQty: 50, ac: 1, re: 2, planVersion: 3,
     status: '已入库', result: '合格', items: [], defectQty: 2, okQty: 48, rate: '96.0%',
     disposition: '入库', submitAt: '2026-12-05 16:20', stockNo: 'RK20261205-001', stockAt: '2026-12-05 16:40',
