@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useDemo } from '../../store/demo.js'
@@ -125,6 +125,7 @@ const canApplyLine = (l) => {
 /* ---------- 列表上直接审核待审核的申请单 ---------- */
 const auditOpen = ref(false)
 const auditDelivery = ref(null)
+const auditPick = reactive({})
 const auditDocs = computed(() => {
   if (!auditDelivery.value) return []
   const seen = new Set()
@@ -135,6 +136,13 @@ const auditDocs = computed(() => {
 })
 function openAudit (dv) {
   auditDelivery.value = dv
+  Object.keys(auditPick).forEach(k => delete auditPick[k])
+  auditDocs.value.forEach(o => {
+    auditPick[o.no] = {
+      inspector: o.inspector && o.inspector !== '待分配' ? o.inspector : d.suggestInspector(o.no),
+      mode: o.inspectMode || '抽检'
+    }
+  })
   auditOpen.value = true
 }
 /* 操作列：多按钮收进「···」 */
@@ -164,9 +172,13 @@ function onLineAction (k, row) {
   else if (k === 'apply') openApply(current.value, row.line.ln)
 }
 function approveDoc (o) {
-  const r = d.auditInspectionRequest(o.no, { approve: true, remark: '' })
+  const pick = auditPick[o.no] || {}
+  const r = d.auditInspectionRequest(o.no, {
+    approve: true, remark: '',
+    inspector: pick.inspector, inspectMode: pick.mode
+  })
   if (!r.ok) return ElMessage.warning(r.msg)
-  ElMessage.success(`${o.no} 已审核通过，进入待质检`)
+  ElMessage.success(`${o.no} 已审核通过 · 检验员 ${pick.inspector || '待分配'}，进入待质检`)
   if (!auditDocs.value.length) auditOpen.value = false
 }
 async function rejectDoc (o) {
@@ -503,6 +515,21 @@ const sourceDialog = ref(false)
       </el-table-column>
       <el-table-column label="申请人" width="92">
         <template #default="{ row }">{{ row.requestedBy }}</template>
+      </el-table-column>
+      <el-table-column label="检验员" width="120">
+        <template #default="{ row }">
+          <el-select v-model="auditPick[row.no].inspector" size="small" style="width:100px">
+            <el-option v-for="s in (d.staff || []).filter(x => x.role === '质检员')" :key="s.id" :label="s.name" :value="s.name" />
+          </el-select>
+        </template>
+      </el-table-column>
+      <el-table-column label="方式" width="86">
+        <template #default="{ row }">
+          <el-select v-model="auditPick[row.no].mode" size="small" style="width:72px">
+            <el-option label="抽检" value="抽检" />
+            <el-option label="全检" value="全检" />
+          </el-select>
+        </template>
       </el-table-column>
       <el-table-column label="操作" width="150" fixed="right">
         <template #default="{ row }">

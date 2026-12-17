@@ -141,19 +141,25 @@ const applyLineNo = ref(null)
 /* ---------- 申请单行内处理：审核 / 重提 / 撤回（允许审核自己的申请） ---------- */
 const auditOpen = ref(false)
 const auditRow = ref(null)
-const auditForm = reactive({ approve: true, remark: '' })
+const auditForm = reactive({ approve: true, remark: '', inspector: '', mode: '抽检' })
 function openAudit (r) {
   auditRow.value = r
+  const o = r.iqcList[0]
   auditForm.approve = true
   auditForm.remark = ''
+  auditForm.inspector = o.inspector && o.inspector !== '待分配' ? o.inspector : d.suggestInspector(o.no)
+  auditForm.mode = o.inspectMode || '抽检'
   auditOpen.value = true
 }
 function confirmAudit () {
   const o = auditRow.value.iqcList[0]
-  const res = d.auditInspectionRequest(o.no, { approve: auditForm.approve, remark: auditForm.remark })
+  const res = d.auditInspectionRequest(o.no, {
+    approve: auditForm.approve, remark: auditForm.remark,
+    inspector: auditForm.inspector, inspectMode: auditForm.mode
+  })
   if (!res.ok) return ElMessage.warning(res.msg)
   auditOpen.value = false
-  ElMessage.success(auditForm.approve ? '已审核通过，进入待质检' : '已驳回')
+  ElMessage.success(auditForm.approve ? `已审核通过 · 检验员 ${auditForm.inspector}，进入待质检` : '已驳回')
 }
 const reOpen = ref(false)
 const reRow = ref(null)
@@ -403,6 +409,19 @@ function onAction (key, r) {
             <el-radio-button :value="false">驳回</el-radio-button>
           </el-radio-group>
         </el-form-item>
+        <template v-if="auditForm.approve">
+          <el-form-item label="检验员">
+            <el-select v-model="auditForm.inspector" size="small" style="width:160px">
+              <el-option v-for="s in (d.staff || []).filter(x => x.role === '质检员')" :key="s.id" :label="s.name" :value="s.name" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="检验方式">
+            <el-radio-group v-model="auditForm.mode">
+              <el-radio-button value="抽检">抽检</el-radio-button>
+              <el-radio-button value="全检">全检</el-radio-button>
+            </el-radio-group>
+          </el-form-item>
+        </template>
         <el-form-item label="审核意见">
           <el-input v-model="auditForm.remark" type="textarea" :rows="2" :placeholder="auditForm.approve ? '选填' : '驳回必填'" />
         </el-form-item>

@@ -28,6 +28,7 @@ function load() {
         }
         if (!s.stocks) s.stocks = []
         if (!s.stockRequests) s.stockRequests = []
+        if (!s.returns) s.returns = []
         /* 仓库主数据升级：旧结构只有 code/name/locations，没有库区/库位 */
         if (!s.warehouses || s.warehouses.some(w => !Array.isArray(w.zones) || !Array.isArray(w.bins))) {
           const legacyCode = { 'WH-01': 'CK00001', 'WH-02': 'CK00002', 'WH-03': 'CK00001' }
@@ -577,7 +578,7 @@ export const useDemo = defineStore('demo', {
       return { ok: created.length > 0, created, skipped }
     },
     /* 采购经理审核：通过后进入检验任务，驳回要写意见 */
-    auditInspectionRequest(no, { approve, remark }) {
+    auditInspectionRequest(no, { approve, remark, inspector, inspectMode, sampleN }) {
       if (!this.can('inspection.audit')) return { ok: false, msg: '没有审核权限' }
       const o = this.iqcOrders.find(x => x.no === no)
       if (!o || !o.requestStatus) return { ok: false, msg: '申请单不存在' }
@@ -592,10 +593,15 @@ export const useDemo = defineStore('demo', {
         o.requestStatus = '已审核'
         const p = this.productsByCode[o.productCode]
         const plan = this.planFor(p ? p.categoryId : null)
-        const sp = samplePlan(o.qty)
-        o.sampleQty = sp.n
+        /* 审核时定检验员和检验方式：默认 AQL 抽检，开检时可再改全检 / 免检 */
+        const mode = inspectMode === '全检' ? '全检' : '抽检'
+        const sp = mode === '全检' ? acReForSample(o.qty) : samplePlan(o.qty)
+        o.inspectMode = mode
+        o.sampleQty = mode === '全检' ? o.qty : Math.min(o.qty, Math.max(1, Number(sampleN) || sp.n))
+        o.actualSampleQty = o.sampleQty
         o.ac = sp.ac
         o.re = sp.re
+        o.inspector = inspector || this.suggestInspector(no) || '待分配'
         o.planVersion = plan.version
         o.itemsSnapshot = plan.items.map(t => ({ ...t }))
       }
@@ -1106,6 +1112,91 @@ export const useDemo = defineStore('demo', {
       req.rejectRemark = remark.trim()
       this.save()
       return { ok: true }
+    },
+
+    /* ---------- 退货：异常台账申请 → 采购经理审核 → 仓库实退 ---------- */
+    nextReturnRequestNo() {
+      const base = this.meta.date.replace(/-/g, '')
+      const nums = (this.returns || [])
+        .filter(r => String(r.requestNo).startsWith('THSQ' + base))
+        .map(r => +String(r.requestNo).slice(-2))
+      return 'THSQ' + base + String((nums.length ? Math.max(...nums) : 0) + 1).padStart(2, '0')
+    },
+    nextReturnNo() {
+      const base = this.meta.date.replace(/-/g, '')
+      const nums = (this.returns || [])
+        .filter(r => String(r.returnNo).startsWith('TH' + base))
+        .map(r => +String(r.returnNo).split('-').pop())
+      return 'TH' + base + '-' + String((nums.length ? Math.max(...nums) : 0) + 1).padStart(2, '0')
+    },
+    /* 同一异常单最近一张退货申请 */
+    returnOfException(exceptionNo) {
+      return (this.returns || [])
+        .filter(r => r.exceptionNo === exceptionNo)
+        .sort((a, b) => String(b.requestNo).localeCompare(String(a.requestNo)))[0] || null
+    },
+    createReturnRequest(exceptionNo, { qty, reason }) {
+      if (!this.can('exception.dispose')) return { ok: false, msg: '没有申请退货权限' }
+      const ex = this.exceptions.find(e => e.no === exceptionNo)
+      if (!ex) return { ok: false, msg: '异常单不存在' }
+      const last = this.returnOfException(exceptionNo)
+      if (last && last.status !== '已驳回') return { ok: false, msg: '已有退货申请 ' + last.requestNo }
+      const n = Number(qty) || 0
+      if (n <= 0) return { ok: false, msg: '退货数量必须大于 0' }
+      const req = {
+        requestNo: this.nextReturnRequestNo(), returnNo: '',
+        exceptionNo, iqcNo: ex.iqcNo || '',
+        supplierCode: ex.supplierCode || '', productCode: ex.productCode || '',
+        qty: n, unit: (this.productsByCode[ex.productCode] || {}).unit || '个',
+        reason: reason || '',
+        requestedBy: this.currentUser, requestedAt: this.meta.now,
+        status: '待审核', auditedBy: '', auditedAt: '', auditRemark: '',
+        warehouseCode: '', warehouseName: '', returnedQty: 0,
+        returnedBy: '', returnedAt: '', returnRemark: ''
+      }
+      this.returns.unshift(req)
+      this.save()
+      return { ok: true, request: req }
+    },
+    auditReturnRequest(requestNo, { approve, remark }) {
+      if (!this.can('inspection.audit')) return { ok: false, msg: '没有审核权限' }
+      const r = (this.returns || []).find(x => x.requestNo === requestNo)
+      if (!r || r.status !== '待审核') return { ok: false, msg: '退货申请不存在或已审核' }
+      if (!approve && !(remark || '').trim()) return { ok: false, msg: '驳回请填写意见' }
+      r.auditedBy = this.currentUser
+      r.auditedAt = this.meta.now
+      r.auditRemark = remark || ''
+      if (approve) {
+        r.status = '待退货'
+        r.returnNo = this.nextReturnNo()
+      } else {
+        r.status = '已驳回'
+      }
+      this.save()
+      return { ok: true, request: r }
+    },
+    confirmReturn(requestNo, { qty, warehouseCode, remark }) {
+      if (!this.can('stock.in')) return { ok: false, msg: '没有仓库退货权限' }
+      const r = (this.returns || []).find(x => x.requestNo === requestNo)
+      if (!r || r.status !== '待退货') return { ok: false, msg: '退货单不存在或已处理' }
+      const wh = this.warehouses.find(w => w.code === warehouseCode)
+      if (!wh) return { ok: false, msg: '请选择退货仓库' }
+      const n = Number(qty) || 0
+      if (n <= 0) return { ok: false, msg: '实退数量必须大于 0' }
+      r.returnedQty = n
+      r.warehouseCode = wh.code
+      r.warehouseName = wh.name
+      r.returnedBy = this.currentUser
+      r.returnedAt = this.meta.now
+      r.returnRemark = remark || ''
+      r.status = '已退货'
+      /* 回写异常单和检验单 */
+      const ex = this.exceptions.find(e => e.no === r.exceptionNo)
+      if (ex && (!ex.disposition || ex.disposition === '待定')) ex.disposition = '退货'
+      const o = this.iqcOrders.find(x => x.no === r.iqcNo || x.inspectNo === r.iqcNo)
+      if (o) o.status = '已退货'
+      this.save()
+      return { ok: true, request: r }
     },
 
     /* ---------- 仓库主数据 ---------- */

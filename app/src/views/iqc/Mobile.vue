@@ -94,9 +94,12 @@ const skipText = computed(() => {
 })
 
 /* ---------- 列表 ---------- */
+/* 手机端只做审核通过的任务：待审核 / 已驳回的申请单不出现 */
+const mobileOrders = computed(() => d.iqcOrders.filter(o =>
+  !o.requestStatus || o.requestStatus === '已审核' || o.requestStatus === '已完成'))
 const lrows = computed(() => {
   const k = kw.value.trim()
-  return d.iqcOrders.filter(o => {
+  return mobileOrders.value.filter(o => {
     const st = o.status === '待检' ? (o.draft ? '质检中' : '待质检') : '已质检'
     if (ltab.value !== st) return false
     if (!k) return true
@@ -106,9 +109,9 @@ const lrows = computed(() => {
       (s.name || '').includes(k) || (p.name || '').includes(k)
   })
 })
-const cPending = computed(() => d.iqcOrders.filter(o => o.status === '待检' && !o.draft).length)
-const cDoing = computed(() => d.iqcOrders.filter(o => o.status === '待检' && o.draft).length)
-const cDone = computed(() => d.iqcOrders.filter(o => o.status !== '待检').length)
+const cPending = computed(() => mobileOrders.value.filter(o => o.status === '待检' && !o.draft).length)
+const cDoing = computed(() => mobileOrders.value.filter(o => o.status === '待检' && o.draft).length)
+const cDone = computed(() => mobileOrders.value.filter(o => o.status !== '待检').length)
 
 function statusOf (o) {
   if (o.status !== '待检') return o.result === '合格' ? '已放行' : (o.status || '已检')
@@ -355,7 +358,7 @@ const rateOf = (o) => (o.rate && o.rate !== '—' ? parseFloat(o.rate) : 0)
             <div class="m-card-row">
               <span>{{ (d.suppliersByCode[o.supplierCode] || {}).short || (d.suppliersByCode[o.supplierCode] || {}).name }}</span>
               <span class="m-dotsep">·</span>
-              <span>{{ o.qty }} / 抽 {{ o.sampleQty }}</span>
+              <span>{{ o.qty }} / {{ o.inspectMode || '抽检' }} {{ o.sampleQty }}</span>
             </div>
             <div class="m-card-row">
               <span class="muted2">收货 {{ o.arrivalNo }}</span>

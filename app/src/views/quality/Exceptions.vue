@@ -50,9 +50,77 @@ const sevCls = s => ({ CR: 'b-ng', MA: 'b-warn', MI: 'b-info' }[s] || 'b-gray')
 const concCls = c => (c === '已闭环' ? 'b-ok' : 'b-warn')
 
 /* 操作列：统一进「···」 */
-const rowActions = () => (d.can('exception.dispose')
-  ? [{ key: 'dispose', label: '处置', icon: 'EditPen' }]
-  : [])
+const rowActions = (row) => {
+  const acts = []
+  const ret = returnOf(row)
+  if (d.can('exception.dispose')) acts.push({ key: 'dispose', label: '处置', icon: 'EditPen' })
+  if (d.can('exception.dispose') && (!ret || ret.status === '已驳回')) acts.push({ key: 'returnApply', label: '申请退货', icon: 'RefreshLeft' })
+  if (d.can('inspection.audit') && ret && ret.status === '待审核') acts.push({ key: 'returnAudit', label: '审核退货', icon: 'Check' })
+  if (d.can('stock.in') && ret && ret.status === '待退货') acts.push({ key: 'returnConfirm', label: '确认退货', icon: 'Box' })
+  return acts
+}
+function onRowAction (k, row) {
+  if (k === 'dispose') openDispose(row)
+  else if (k === 'returnApply') openReturnApply(row)
+  else if (k === 'returnAudit') openReturnAudit(row)
+  else if (k === 'returnConfirm') openReturnConfirm(row)
+}
+
+/* ---------- 退货：申请 → 采购经理审核 → 仓库实退 ---------- */
+const returnOf = (row) => d.returnOfException(row.no)
+const returnB = s => ({ 待审核: 'b-warn', 已驳回: 'b-ng', 待退货: 'b-warn', 已退货: 'b-gray' }[s] || 'b-gray')
+
+const rApplyOpen = ref(false)
+const rApplyRow = ref(null)
+const rApplyForm = reactive({ qty: 0, reason: '' })
+function openReturnApply (row) {
+  rApplyRow.value = row
+  rApplyForm.qty = row.defectQty || row.inspQty || 1
+  rApplyForm.reason = ''
+  rApplyOpen.value = true
+}
+function submitReturnApply () {
+  const r = d.createReturnRequest(rApplyRow.value.no, { ...rApplyForm })
+  if (!r.ok) return ElMessage.warning(r.msg)
+  rApplyOpen.value = false
+  ElMessage.success(`已提交退货申请 ${r.request.requestNo}`)
+}
+
+const rAuditOpen = ref(false)
+const rAuditRow = ref(null)
+const rAuditForm = reactive({ approve: true, remark: '' })
+function openReturnAudit (row) {
+  rAuditRow.value = row
+  rAuditForm.approve = true
+  rAuditForm.remark = ''
+  rAuditOpen.value = true
+}
+function submitReturnAudit () {
+  const ret = returnOf(rAuditRow.value)
+  const r = d.auditReturnRequest(ret.requestNo, { ...rAuditForm })
+  if (!r.ok) return ElMessage.warning(r.msg)
+  rAuditOpen.value = false
+  ElMessage.success(rAuditForm.approve ? `已审核，生成退货单 ${r.request.returnNo}` : '已驳回退货申请')
+}
+
+const rConfirmOpen = ref(false)
+const rConfirmRow = ref(null)
+const rConfirmForm = reactive({ qty: 0, warehouseCode: '', remark: '' })
+function openReturnConfirm (row) {
+  rConfirmRow.value = row
+  const ret = returnOf(row)
+  rConfirmForm.qty = ret ? ret.qty : 0
+  rConfirmForm.warehouseCode = (d.warehouses[0] || {}).code || ''
+  rConfirmForm.remark = ''
+  rConfirmOpen.value = true
+}
+function submitReturnConfirm () {
+  const ret = returnOf(rConfirmRow.value)
+  const r = d.confirmReturn(ret.requestNo, { ...rConfirmForm })
+  if (!r.ok) return ElMessage.warning(r.msg)
+  rConfirmOpen.value = false
+  ElMessage.success(`退货完成 ${ret.returnNo} · 实退 ${r.request.returnedQty}`)
+}
 </script>
 
 <template>
@@ -112,9 +180,19 @@ const rowActions = () => (d.can('exception.dispose')
         <el-table-column label="备注" width="150" show-overflow-tooltip>
           <template #default="{ row }"><span class="tiny muted2">{{ row.remark || '—' }}</span></template>
         </el-table-column>
+        <el-table-column label="退货单" width="150">
+          <template #default="{ row }">
+            <template v-if="returnOf(row)">
+              <span class="b" :class="returnB(returnOf(row).status)">{{ returnOf(row).status }}</span>
+              <div class="mono tiny muted2">{{ returnOf(row).requestNo }}</div>
+              <div v-if="returnOf(row).returnNo" class="mono tiny muted2">{{ returnOf(row).returnNo }}</div>
+            </template>
+            <span v-else class="muted2 tiny">—</span>
+          </template>
+        </el-table-column>
         <el-table-column label="操作" width="80" fixed="right">
           <template #default="{ row }">
-            <RowActions :actions="rowActions(row)" @command="openDispose(row)" />
+            <RowActions :actions="rowActions(row)" @command="k => onRowAction(k, row)" />
           </template>
         </el-table-column>
         <template #empty>
@@ -222,6 +300,80 @@ const rowActions = () => (d.can('exception.dispose')
     <template #footer>
       <el-button @click="disposeDialog = false">取消</el-button>
       <el-button type="primary" @click="saveDispose">确认处置</el-button>
+    </template>
+  </el-dialog>
+
+  <!-- 申请退货 -->
+  <el-dialog v-model="rApplyOpen" title="申请退货" width="460px">
+    <template v-if="rApplyRow">
+      <div class="tiny muted2" style="margin-bottom:8px">
+        {{ rApplyRow.no }} · {{ rApplyRow.productCode }} · 不合格 {{ rApplyRow.defectQty || '—' }}
+      </div>
+      <el-form label-width="86px" size="small">
+        <el-form-item label="退货数量" required>
+          <el-input-number v-model="rApplyForm.qty" :min="1" style="width:160px" />
+          <span class="tiny muted2" style="margin-left:8px">默认不合格数量，可改</span>
+        </el-form-item>
+        <el-form-item label="退货原因">
+          <el-input v-model="rApplyForm.reason" type="textarea" :rows="2" placeholder="如：镀层不良、尺寸超差" />
+        </el-form-item>
+      </el-form>
+      <div class="tiny muted2">提交后生成退货申请 THSQ…，由采购经理审核；审核通过才生成退货单 TH…。</div>
+    </template>
+    <template #footer>
+      <el-button @click="rApplyOpen = false">取消</el-button>
+      <el-button type="primary" @click="submitReturnApply">提交申请</el-button>
+    </template>
+  </el-dialog>
+
+  <!-- 审核退货 -->
+  <el-dialog v-model="rAuditOpen" title="审核退货申请" width="460px">
+    <template v-if="rAuditRow && returnOf(rAuditRow)">
+      <div class="tiny muted2" style="margin-bottom:8px">
+        {{ returnOf(rAuditRow).requestNo }} · {{ rAuditRow.no }} · 数量 {{ returnOf(rAuditRow).qty }}
+      </div>
+      <el-form label-width="76px" size="small">
+        <el-form-item label="审核结果">
+          <el-radio-group v-model="rAuditForm.approve">
+            <el-radio-button :value="true">通过</el-radio-button>
+            <el-radio-button :value="false">驳回</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="审核意见">
+          <el-input v-model="rAuditForm.remark" type="textarea" :rows="2" :placeholder="rAuditForm.approve ? '选填' : '驳回必填'" />
+        </el-form-item>
+      </el-form>
+    </template>
+    <template #footer>
+      <el-button @click="rAuditOpen = false">取消</el-button>
+      <el-button type="primary" @click="submitReturnAudit">提交审核</el-button>
+    </template>
+  </el-dialog>
+
+  <!-- 仓库确认退货 -->
+  <el-dialog v-model="rConfirmOpen" title="确认退货" width="460px">
+    <template v-if="rConfirmRow && returnOf(rConfirmRow)">
+      <div class="tiny muted2" style="margin-bottom:8px">
+        {{ returnOf(rConfirmRow).returnNo }} · {{ rConfirmRow.productCode }} · 申请 {{ returnOf(rConfirmRow).qty }}
+      </div>
+      <el-form label-width="86px" size="small">
+        <el-form-item label="实退数量" required>
+          <el-input-number v-model="rConfirmForm.qty" :min="1" style="width:160px" />
+        </el-form-item>
+        <el-form-item label="退货仓库" required>
+          <el-select v-model="rConfirmForm.warehouseCode" style="width:100%">
+            <el-option v-for="w in d.warehouses" :key="w.code" :label="w.name" :value="w.code" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="rConfirmForm.remark" placeholder="如：已交快递、退货单号" />
+        </el-form-item>
+      </el-form>
+      <div class="tiny muted2">确认后状态变为「已退货」，并回写异常单和检验单。</div>
+    </template>
+    <template #footer>
+      <el-button @click="rConfirmOpen = false">取消</el-button>
+      <el-button type="primary" @click="submitReturnConfirm">确认退货</el-button>
     </template>
   </el-dialog>
 </template>

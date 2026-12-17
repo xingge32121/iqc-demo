@@ -545,6 +545,8 @@ export function buildSeed() {
     stocks,
     /* 入库申请：质检完成后申请，仓库确认后生成入库单 */
     stockRequests: [],
+    /* 退货：异常台账申请 → 采购经理审核 → 仓库实退 */
+    returns: [],
     exceptions,
     history,
     supplierPerf,
