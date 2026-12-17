@@ -135,6 +135,9 @@ const stockRows = computed(() => {
   /* 来源检验单统一显示 IQC 号（新流程内部存的是 SQ 申请单号） */
   return rows.map(x => ({ ...x, docNo: x.stock ? docOf(x.stock.iqcNo) : docOf(x.req.iqcNo) }))
 })
+/* 退货单模块还没有：先占位，将来按订单行汇总 */
+const returnedOfLine = () => 0
+const returnRows = computed(() => [])
 const reqB = s => (s === '待审核' ? 'b-warn' : s === '已审核' ? 'b-ok' : s === '已驳回' ? 'b-ng' : 'b-gray')
 const resultCls = r => (r === '合格' ? 'b-ok' : r === '不合格' ? 'b-ng' : 'b-warn')
 
@@ -296,6 +299,9 @@ const money = n => (n || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, 
         </el-table-column>
         <el-table-column label="已入库" width="70" align="right">
           <template #default="{ row }">{{ stockedOfLine(row.ln) }}</template>
+        </el-table-column>
+        <el-table-column label="已退货" width="70" align="right">
+          <template #default="{ row }"><span class="muted2">{{ returnedOfLine(row.ln) }}</span></template>
         </el-table-column>
         <el-table-column label="批次" width="62" align="center">
           <template #default="{ row }">
@@ -473,6 +479,18 @@ const money = n => (n || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, 
               <template #default="{ row }"><span class="tiny">{{ row.stock ? row.stock.at : row.req.requestedAt }}</span></template>
             </el-table-column>
             <template #empty><div class="center muted" style="padding:16px">还没有入库申请或入库单</div></template>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane :label="`关联退货单 ${returnRows.length}`" name="returns">
+          <el-table :data="returnRows" size="small" border>
+            <el-table-column label="退货单号" width="130" />
+            <el-table-column label="来源检验单" width="140" />
+            <el-table-column label="料号 / 品名" min-width="220" />
+            <el-table-column label="数量" width="80" align="right" />
+            <el-table-column label="退货原因" min-width="160" />
+            <el-table-column label="状态" width="90" />
+            <template #empty><div class="center muted" style="padding:16px">还没有退货单（退货流程暂未接入）</div></template>
           </el-table>
         </el-tab-pane>
       </el-tabs>
