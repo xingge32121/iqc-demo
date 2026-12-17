@@ -15,12 +15,15 @@ const router = useRouter()
 const tab = ref('全部')
 const kw = ref('')
 
-/* 一行 = 一个产品项次（把收货单头平铺到每行）；状态只看 SQ 申请单，历史检验单不参与 */
-const rows = computed(() => d.deliveries.flatMap(dv => (dv.lines || []).map(l => {
-  const iqcList = d.iqcOrders.filter(o => o.requestStatus &&
-    ((o.arrivalNo === dv.no && o.lineNo === l.ln) || (o.poNo === l.poNo && o.poLineNo === l.poLineNo)))
-  return { delivery: dv, line: l, iqcList }
-})))
+/* 一行 = 一个产品项次（把收货单头平铺到每行）；状态只看 SQ 申请单，历史检验单不参与
+   收货异常待处理 / 已退货的行只在「收货异常」页处理，处理完回到这里 */
+const rows = computed(() => d.deliveries.flatMap(dv => (dv.lines || [])
+  .filter(l => l.exceptionStatus !== '待处理' && l.exceptionStatus !== '已退货')
+  .map(l => {
+    const iqcList = d.iqcOrders.filter(o => o.requestStatus &&
+      ((o.arrivalNo === dv.no && o.lineNo === l.ln) || (o.poNo === l.poNo && o.poLineNo === l.poLineNo)))
+    return { delivery: dv, line: l, iqcList }
+  })))
 
 const isSupplier = (dv) => (dv.sourceType || '供应商送货') === '供应商送货'
 
@@ -39,7 +42,7 @@ function stateOf (r) {
   return o.draft ? '检验中' : '待检验'
 }
 
-const TABS = ['全部', '待匹配', '待申请', '待审核', '已驳回', '待检验', '检验中', '已检验', '收货异常']
+const TABS = ['全部', '待匹配', '待申请', '待审核', '已驳回', '待检验', '检验中', '已检验']
 const countOf = (t) => (t === '全部' ? rows.value.length : rows.value.filter(r => stateOf(r) === t).length)
 /* 行状态的颜色：和顶部 Tab 同一套口径 */
 const stateCls = (s) => ({
@@ -141,7 +144,7 @@ const applyLineNo = ref(null)
 /* ---------- 申请单行内处理：审核 / 重提 / 撤回（允许审核自己的申请） ---------- */
 const auditOpen = ref(false)
 const auditRow = ref(null)
-const auditForm = reactive({ approve: true, remark: '', inspector: '', mode: '抽检' })
+const auditForm = reactive({ approve: true, remark: '', inspector: '', mode: '抽检', sample: 0 })
 function openAudit (r) {
   auditRow.value = r
   const o = r.iqcList[0]
@@ -149,17 +152,18 @@ function openAudit (r) {
   auditForm.remark = ''
   auditForm.inspector = o.inspector && o.inspector !== '待分配' ? o.inspector : d.suggestInspector(o.no)
   auditForm.mode = o.inspectMode || '抽检'
+  auditForm.sample = o.sampleQty || 0
   auditOpen.value = true
 }
 function confirmAudit () {
   const o = auditRow.value.iqcList[0]
   const res = d.auditInspectionRequest(o.no, {
     approve: auditForm.approve, remark: auditForm.remark,
-    inspector: auditForm.inspector, inspectMode: auditForm.mode
+    inspector: auditForm.inspector, inspectMode: auditForm.mode, sampleN: auditForm.sample
   })
   if (!res.ok) return ElMessage.warning(res.msg)
   auditOpen.value = false
-  ElMessage.success(auditForm.approve ? `已审核通过 · 检验员 ${auditForm.inspector}，进入待质检` : '已驳回')
+  ElMessage.success(auditForm.approve ? (auditForm.mode === '免检' ? '已审核通过 · 免检放行' : `已审核通过 · 检验员 ${auditForm.inspector}，进入待质检`) : '已驳回')
 }
 const reOpen = ref(false)
 const reRow = ref(null)
@@ -419,7 +423,13 @@ function onAction (key, r) {
             <el-radio-group v-model="auditForm.mode">
               <el-radio-button value="抽检">抽检</el-radio-button>
               <el-radio-button value="全检">全检</el-radio-button>
+              <el-radio-button value="免检">免检</el-radio-button>
             </el-radio-group>
+            <el-input-number
+              v-if="auditForm.mode === '抽检'"
+              v-model="auditForm.sample" :min="1" size="small" :controls="false"
+              style="width:90px;margin-left:10px"
+            />
           </el-form-item>
         </template>
         <el-form-item label="审核意见">

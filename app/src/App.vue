@@ -38,8 +38,8 @@ const menus = [
   {
     group: '质量检验',
     items: [
-      { path: '/inspection/request', icon: 'List', label: '待质检', badge: () => d.iqcOrders.filter(o => o.requestStatus === '已审核' && o.status === '待检').length, tone: 'warn' },
-      { path: '/iqc/mobile', icon: 'Cellphone', label: '手机端检验', badge: () => d.pendingIqc.length, tone: 'warn' },
+      { path: '/inspection/request', icon: 'List', label: '待质检', badge: () => d.inspectionTasks.length, tone: 'warn' },
+      { path: '/iqc/mobile', icon: 'Cellphone', label: '手机端检验', badge: () => d.mobilePendingTasks.length, tone: 'warn' },
       { path: '/inspection/done', icon: 'CircleCheck', label: '质检完成' },
       { path: '/quality/exceptions', icon: 'Warning', label: '异常台账', badge: () => d.openExceptions.length }
     ]

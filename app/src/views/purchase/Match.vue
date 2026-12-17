@@ -140,7 +140,8 @@ function openAudit (dv) {
   auditDocs.value.forEach(o => {
     auditPick[o.no] = {
       inspector: o.inspector && o.inspector !== '待分配' ? o.inspector : d.suggestInspector(o.no),
-      mode: o.inspectMode || '抽检'
+      mode: o.inspectMode || '抽检',
+      sample: o.sampleQty || 0
     }
   })
   auditOpen.value = true
@@ -175,10 +176,12 @@ function approveDoc (o) {
   const pick = auditPick[o.no] || {}
   const r = d.auditInspectionRequest(o.no, {
     approve: true, remark: '',
-    inspector: pick.inspector, inspectMode: pick.mode
+    inspector: pick.inspector, inspectMode: pick.mode, sampleN: pick.sample
   })
   if (!r.ok) return ElMessage.warning(r.msg)
-  ElMessage.success(`${o.no} 已审核通过 · 检验员 ${pick.inspector || '待分配'}，进入待质检`)
+  ElMessage.success(pick.mode === '免检'
+    ? `${o.no} 已审核通过 · 免检放行`
+    : `${o.no} 已审核通过 · 检验员 ${pick.inspector || '待分配'}，进入待质检`)
   if (!auditDocs.value.length) auditOpen.value = false
 }
 async function rejectDoc (o) {
@@ -528,7 +531,18 @@ const sourceDialog = ref(false)
           <el-select v-model="auditPick[row.no].mode" size="small" style="width:72px">
             <el-option label="抽检" value="抽检" />
             <el-option label="全检" value="全检" />
+            <el-option label="免检" value="免检" />
           </el-select>
+        </template>
+      </el-table-column>
+      <el-table-column label="抽检数" width="96">
+        <template #default="{ row }">
+          <el-input-number
+            v-if="auditPick[row.no].mode === '抽检'"
+            v-model="auditPick[row.no].sample" :min="1" :max="row.qty"
+            size="small" :controls="false" style="width:76px"
+          />
+          <span v-else class="muted2 tiny">{{ auditPick[row.no].mode === '全检' ? row.qty : '—' }}</span>
         </template>
       </el-table-column>
       <el-table-column label="操作" width="150" fixed="right">

@@ -94,9 +94,10 @@ const skipText = computed(() => {
 })
 
 /* ---------- 列表 ---------- */
-/* 手机端只做审核通过的任务：待审核 / 已驳回的申请单不出现 */
+/* 手机端只做审核通过的任务：待审核 / 已驳回 / 没有申请单的历史待检单都不出现；已质检保留历史 */
 const mobileOrders = computed(() => d.iqcOrders.filter(o =>
-  !o.requestStatus || o.requestStatus === '已审核' || o.requestStatus === '已完成'))
+  o.requestStatus === '已审核' || o.requestStatus === '已完成' ||
+  (!o.requestStatus && o.status !== '待检')))
 const lrows = computed(() => {
   const k = kw.value.trim()
   return mobileOrders.value.filter(o => {
@@ -109,8 +110,8 @@ const lrows = computed(() => {
       (s.name || '').includes(k) || (p.name || '').includes(k)
   })
 })
-const cPending = computed(() => mobileOrders.value.filter(o => o.status === '待检' && !o.draft).length)
-const cDoing = computed(() => mobileOrders.value.filter(o => o.status === '待检' && o.draft).length)
+const cPending = computed(() => d.mobilePendingTasks.length)
+const cDoing = computed(() => d.iqcOrders.filter(o => o.requestStatus === '已审核' && o.status === '待检' && o.draft).length)
 const cDone = computed(() => mobileOrders.value.filter(o => o.status !== '待检').length)
 
 function statusOf (o) {
@@ -333,7 +334,7 @@ const rateOf = (o) => (o.rate && o.rate !== '—' ? parseFloat(o.rate) : 0)
             <span class="m-hd-t">质检任务</span>
             <span class="m-hd-date">{{ d.meta.date }}</span>
           </div>
-          <div class="m-hd-sub">质检员 · 黄小玲　今日待检 {{ cPending }}</div>
+          <div class="m-hd-sub">质检员 · {{ d.currentUser }}　今日待检 {{ cPending }}</div>
           <div class="m-search">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" stroke-linecap="round" />

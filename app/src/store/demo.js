@@ -108,6 +108,10 @@ export const useDemo = defineStore('demo', {
     productsByCode: (s) => Object.fromEntries(s.products.map(x => [x.code, x])),
     categoriesById: (s) => Object.fromEntries(s.categories.map(x => [x.id, x])),
     pendingIqc: (s) => s.iqcOrders.filter(o => o.status === '待检' && (!o.requestStatus || o.requestStatus === '已审核')),
+    /* 待质检任务：审核通过、未完成（待质检页和菜单徽标共用） */
+    inspectionTasks: (s) => s.iqcOrders.filter(o => o.requestStatus === '已审核'),
+    /* 手机端待质检：审核通过、待检、没有草稿（手机端徽标和页签共用） */
+    mobilePendingTasks: (s) => s.iqcOrders.filter(o => o.requestStatus === '已审核' && o.status === '待检' && !o.draft),
     openExceptions: (s) => s.exceptions.filter(e => e.conclusion !== '已闭环'),
     pendingLines: (s) => s.deliveries.filter(d => (d.sourceType || '供应商送货') === '供应商送货').flatMap(d => d.lines.filter(l => l.matchStatus !== '已匹配' && l.exceptionStatus !== '已退货' && l.exceptionStatus !== '待处理').map(l => ({ ...l, deliveryNo: d.no, supplierCode: d.supplierCode }))),
     pendingDeliveries: (s) => s.deliveries.filter(d => (d.sourceType || '供应商送货') === '供应商送货' && d.status !== '已匹配').length,
@@ -528,7 +532,7 @@ export const useDemo = defineStore('demo', {
       if (!pl) return 0
       return Math.max(0, (pl.arrivedQty || 0) - this.poLineRequested(poNo, poLineNo))
     },
-    createInspectionRequest({ poNo, poLineNo, qty, remark, deliveryNo, lineNo }) {
+    createInspectionRequest({ poNo, poLineNo, qty, remark, deliveryNo, lineNo, inspectMode, sampleN, exemptReason }) {
       if (!this.can('inspection.request')) return { ok: false, msg: '没有申请质检权限' }
       const po = this.purchaseOrders.find(p => p.no === poNo)
       const pl = po && po.lines.find(l => l.ln === poLineNo)
@@ -540,15 +544,22 @@ export const useDemo = defineStore('demo', {
       if (dup) return { ok: false, msg: '该行已申请质检 ' + dup.no }
       const n = Number(qty) || 0
       if (n <= 0) return { ok: false, msg: '申请数量必须大于 0' }
+      /* 检验方式由申请方提出，审核时确认 / 调整 */
+      const mode = inspectMode === '全检' ? '全检' : inspectMode === '免检' ? '免检' : '抽检'
+      if (mode === '免检' && !(exemptReason || '').trim()) return { ok: false, msg: '免检请填写原因' }
+      const sp = mode === '全检' ? acReForSample(n) : samplePlan(n)
+      const sample = mode === '全检' ? n : Math.min(n, Math.max(1, Number(sampleN) || sp.n))
       const order = {
         no: this.nextRequestNo(), inspectNo: '', requestStatus: '待审核', type: 'IQC', sourceType: '采购',
         date: this.meta.date, poNo, poLineNo,
         arrivalNo: deliveryNo || '', lineNo: lineNo == null ? null : lineNo,
         supplierCode: po.supplierCode, productCode: pl.productCode,
         qty: n, requestQty: n,
+        inspectMode: mode, sampleQty: sample, actualSampleQty: sample, ac: sp.ac, re: sp.re,
+        exemptReason: mode === '免检' ? exemptReason.trim() : '',
         requestedBy: this.currentUser, requestedAt: this.meta.now, requestRemark: remark || '',
         auditedBy: '', auditedAt: '', auditRemark: '',
-        inspector: '待分配', sampleQty: 0, ac: 0, re: 0, planVersion: 0, itemsSnapshot: [],
+        inspector: '待分配', planVersion: 0, itemsSnapshot: [],
         status: '待检', result: '待检验', items: [], defectQty: 0, okQty: 0, rate: '—', submitAt: ''
       }
       this.iqcOrders.unshift(order)
@@ -590,11 +601,10 @@ export const useDemo = defineStore('demo', {
       if (!approve) {
         o.requestStatus = '已驳回'
       } else {
-        o.requestStatus = '已审核'
         const p = this.productsByCode[o.productCode]
         const plan = this.planFor(p ? p.categoryId : null)
-        /* 审核时定检验员和检验方式：默认 AQL 抽检，开检时可再改全检 / 免检 */
-        const mode = inspectMode === '全检' ? '全检' : '抽检'
+        /* 审核员确认 / 调整申请方提出的检验方式 */
+        const mode = inspectMode === '全检' ? '全检' : inspectMode === '免检' ? '免检' : '抽检'
         const sp = mode === '全检' ? acReForSample(o.qty) : samplePlan(o.qty)
         o.inspectMode = mode
         o.sampleQty = mode === '全检' ? o.qty : Math.min(o.qty, Math.max(1, Number(sampleN) || sp.n))
@@ -604,6 +614,21 @@ export const useDemo = defineStore('demo', {
         o.inspector = inspector || this.suggestInspector(no) || '待分配'
         o.planVersion = plan.version
         o.itemsSnapshot = plan.items.map(t => ({ ...t }))
+        if (mode === '免检') {
+          /* 免检：审核通过即放行，不生成检验任务，留一条 IQC 记录 */
+          o.requestStatus = '已完成'
+          o.inspectNo = this.nextIqcNo()
+          o.status = '已放行'
+          o.result = '免检'
+          o.okQty = o.qty
+          o.rate = '—'
+          o.submitAt = this.meta.now
+          o.completedAt = this.meta.now
+          o.exemptBy = this.currentUser
+          o.exemptAt = this.meta.now
+        } else {
+          o.requestStatus = '已审核'
+        }
       }
       this.save()
       return { ok: true, order: o }
